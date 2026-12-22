@@ -25,10 +25,11 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  const [outfitTab,catalogTab,scanTab,reviewTab,todayTab,plannerTab]=nav;
  const nodes={"#panel":panel,"#mode":mode,"#message":msg,"#add":new Element("button")},requests=[];
  const revoked=[];
- const state={areas:[{id:"rail",name:"Main rail",visible:1},{id:"drawer",name:"Drawer",visible:0}],garments:[],reviews:[],suggestions:[],favorites:[],plans:[],history:[]};
- // Only the camera-visible rail is returned by the motion service.
+ const state={areas:[{id:"auto",name:"Wardrobe",visible:1},{id:"rail",name:"Main rail",visible:1},{id:"drawer",name:"Drawer",visible:0}],garments:[],reviews:[],suggestions:[],favorites:[],plans:[],history:[]};
+ // Keep the original rail endpoint available for a second camera.
  const rail={area_id:"rail",name:"Main rail",enabled:false,event_count:0,last_event_at:null,last_frame_count:0,last_status:null};
- const motion={can_manage:true,lan_required:true,areas:[rail]},events={};
+ const wardrobe={...rail,area_id:"auto",name:"Wardrobe"};
+ const motion={can_manage:true,lan_required:true,areas:[rail,wardrobe]},events={};
  let cloud=false,consent=false,question="";
  const browser={
    confirm:text=>{question=text;return consent},
@@ -39,9 +40,13 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  let counts={reviews:0,selections:0};
  const context=vm.createContext({
    window:browser,location:{port:"8123"},
-   document:{querySelector:s=>nodes[s],createElement:tag=>new Element(tag),querySelectorAll:()=>nav},
+   document:{querySelector:s=>nodes[s],querySelectorAll:()=>nav,createElement:tag=>{
+     const node=new Element(tag);
+     if(tag==="canvas")node.getContext=()=>({drawImage(){},getImageData:()=>({data:new Uint8Array(60*45*4)})});
+     return node;
+   }},
    Option:class{constructor(text,value){this.textContent=text;this.value=value}},
-   FormData:class{append(){}},crypto:webcrypto,console,
+   FormData:class{append(key,value){this[key]=value}},crypto:webcrypto,console,
    URL:{createObjectURL:()=>"blob:illustration",revokeObjectURL:url=>revoked.push(url)},
    // Exercise each timer independently without relying on wall time.
    setInterval:(fn,ms)=>{if(ms===15000)checkCounts=fn;else timer=fn;return ms},
@@ -56,10 +61,17 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
        value=counts;
      }
      if(url==="/api/motion")value=structuredClone(motion);
-     if(url==="/api/motion/rail/enable"){rail.enabled=true;value={token:"test-pairing-value",path:"/api/camera/rail/events"}}
-     if(url==="/api/motion/rail/disable"){rail.enabled=false;value={ok:true}}
+     if(url==="/api/areas"){
+       const settings=JSON.parse(opts.body);
+       state.areas.push({...settings,id:"third"});
+       motion.areas.push({...rail,area_id:"third",name:settings.name,enabled:false});
+       value={id:"third"};
+     }
+     if(url==="/api/motion/auto/enable"){wardrobe.enabled=true;value={token:"test-pairing-value",path:"/api/camera/auto/events"}}
+     if(url==="/api/motion/auto/disable"){wardrobe.enabled=false;value={ok:true}}
+     if(url==="/api/motion/rail/enable"){rail.enabled=true;value={token:"second-camera-test",path:"/api/camera/rail/events"}}
      if(url==="/api/live-camera/status")value={...live};
-     if(url==="/api/live-camera/connect"){live={connected:true,area_id:"rail",streaming:false,frame_ready:false,error:null};value={...live}}
+     if(url==="/api/live-camera/connect"){live={connected:true,area_id:"auto",streaming:false,frame_ready:false,error:null};value={...live}}
      if(url==="/api/live-camera/stop"){live.streaming=false;live.frame_ready=false;value={...live}}
      if(url==="/api/live-camera/snapshot")value={status:"processed"};
      if(url==="/api/live-camera/disconnect"){live.connected=false;value={...live}}
@@ -75,11 +87,14 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  nodes["#add"].onclick();
  const front=byLabel(panel,"Front photo");
  assert(!front.multiple);
+ assert(!byText(panel,"Where will you store it?"));
  front.files=[{size:800}];await front.onchange();
+ assert(!("area_id" in requests.find(r=>r.url==="/api/garments/preview").body));
  assert.equal(byText(panel,"Add to wardrobe").disabled,false);
  await catalogTab.onclick();
  assert.deepEqual(revoked,["blob:illustration"]);
  assert.equal(panel.children[0].textContent,"Wardrobe catalog");
+ assert(!byText(panel,"Add storage area"));
  assert.equal(reviewTab.textContent,"Review");
  assert.equal(todayTab.textContent,"Today");
  scanTab.onclick();await flush();
@@ -87,16 +102,23 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert(byText(panel,"Automatic cameras"));
  const motionPanel=panel.children[0];
  assert(!byText(motionPanel,"Drawer"));
+ assert(byAria(motionPanel,"Enable uploads for Wardrobe"));
+ assert(!byText(motionPanel,"Camera 2")&&!byText(motionPanel,"Main rail"));
  assert(byText(motionPanel,"No events yet"));
  assert(byText(motionPanel,"Local mode suggests colour matches for review. Photos stay local."));
- const address=byLabel(panel,"Camera IPv4"),area=byLabel(panel,"Camera-visible area");
- address.value="192.168.0.200";area.value="rail";
- assert.equal(area.children.filter(x=>x.value==="drawer").length,0);
+ const address=byLabel(panel,"Camera IPv4");
+ address.value="192.168.0.200";
+ assert(!byText(panel,"Camera-visible area"));
+ assert(!byText(panel,"Area")&&!byText(panel,"Source"));
  await byText(panel,"Connect & preview").onclick();
+ assert.deepEqual(JSON.parse(requests.find(r=>r.url==="/api/live-camera/connect").body),{ip:address.value});
  const camera=panel.children.find(n=>n.className==="camera-panel"),viewport=camera.children.find(n=>n.className==="camera-viewport"),image=viewport.children.find(n=>n.tag==="img");
  assert(image.src.startsWith("/api/live-camera/stream?"));
  live.streaming=true;live.frame_ready=true;live.last_frame_at=new Date().toISOString();
- await timer();
+ image.naturalWidth=640;
+ await timer();await timer();
+ assert(byText(panel,"View steady"));
+ assert(!requests.some(r=>r.url==="/api/live-camera/snapshot"));
  const capture=byText(panel,"Capture & process");
  assert.equal(capture.disabled,false);
  await capture.onclick();
@@ -122,34 +144,47 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  // Pair, refresh and revoke without replacing the active preview or storing the token.
  const enable=byText(panel,"Enable uploads");
  await Promise.all([enable.onclick(),enable.onclick()]);
- assert.deepEqual(requests.filter(r=>r.url.endsWith("/enable")),[{url:"/api/motion/rail/enable",method:"POST",body:undefined}]);
- assert(byText(panel,"http://<LAN-IP>:8123/api/camera/rail/events"));
+ assert.deepEqual(requests.filter(r=>r.url.endsWith("/enable")),[{url:"/api/motion/auto/enable",method:"POST",body:undefined}]);
+ assert(byText(panel,"http://<LAN-IP>:8123/api/camera/auto/events"));
  const secret=byText(panel,"test-pairing-value");assert(secret);
- Object.assign(rail,{event_count:1,last_event_at:new Date().toISOString(),last_status:"processed",last_frame_count:2});
+ Object.assign(wardrobe,{event_count:1,last_event_at:new Date().toISOString(),last_status:"processed",last_frame_count:2});
  await byText(panel,"Refresh cameras").onclick();
  assert(byText(panel,"test-pairing-value"));
- assert(byText(panel,"1 event · Latest event processed · 2 photos · "+new Date(rail.last_event_at).toLocaleString()));
+ assert(byText(panel,"1 event · Latest event processed · 2 photos · "+new Date(wardrobe.last_event_at).toLocaleString()));
  assert(image.src.startsWith("/api/live-camera/stream?"),"camera refresh must preserve the live stream");
  byText(panel,"Hide token").onclick();
  assert.equal(secret.textContent,"");
  await byText(panel,"Refresh cameras").onclick();
  assert(!byText(panel,"test-pairing-value"));
  await byText(panel,"Disable uploads").onclick();
- assert.deepEqual(requests.at(-1),{url:"/api/motion/rail/disable",method:"POST",body:undefined});
- assert.equal(rail.enabled,false);
+ assert.deepEqual(requests.at(-1),{url:"/api/motion/auto/disable",method:"POST",body:undefined});
+ assert.equal(wardrobe.enabled,false);
+
+ // Add cameras without a storage form. Reuse the first spare, then create a new endpoint.
+ await byText(motionPanel,"Add camera").onclick();
+ assert(byAria(motionPanel,"Enable uploads for Camera 2"));
+ assert(!requests.some(r=>r.url==="/api/areas"));
+ await byAria(motionPanel,"Enable uploads for Camera 2").onclick();
+ assert(byText(panel,"http://<LAN-IP>:8123/api/camera/rail/events"));
+ byText(panel,"Hide token").onclick();
+ await byText(motionPanel,"Add camera").onclick();
+ assert.deepEqual(JSON.parse(requests.find(r=>r.url==="/api/areas").body),{name:"Camera 3",kind:"other",visible:true});
+ assert(byAria(motionPanel,"Enable uploads for Camera 3"));
+ assert(rail.enabled&&!wardrobe.enabled);
 
  // Consent is explicit in cloud mode. A declined prompt never provisions the area.
  cloud=true;
  await byText(panel,"Enable uploads").onclick();
- assert.equal(rail.enabled,false,"a server restart must not silently enable cloud uploads");
+ assert.equal(wardrobe.enabled,false,"a server restart must not silently enable cloud uploads");
  await byText(panel,"Refresh cameras").onclick();
  await byText(panel,"Enable uploads").onclick();
- assert(question.includes("Astra")&&question.includes("Main rail"));
- assert.equal(rail.enabled,false);
+ assert(question.includes("Astra")&&question.includes("Wardrobe"));
+ assert.equal(wardrobe.enabled,false);
  consent=true;
  await byText(panel,"Enable uploads").onclick();
  assert(byText(panel,"test-pairing-value"));
  await byText(panel,"Stop preview").onclick();
+ assert(!byText(panel,"View steady"));
  assert.equal(image.src,undefined);
  assert.equal(image.hidden,true);
  await byText(panel,"Start preview").onclick();
@@ -165,13 +200,15 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  motion.can_manage=false;motion.lan_required=false;
  scanTab.onclick();await flush();
  assert(byText(panel,"Enabled"));
+ assert(byText(panel,"Camera 2")&&byText(panel,"Camera 3"));
  assert(!byText(panel,"test-pairing-value"));
  assert(!byText(panel,"Disable uploads")&&!byText(panel,"Enable uploads"));
+ assert(!byText(panel,"Add camera"));
  assert(byText(panel,"Refresh cameras"));
  catalogTab.onclick();
 
  // A late response after pagehide must never restore the token on a cached page.
- motion.can_manage=true;rail.enabled=false;
+ motion.can_manage=true;wardrobe.enabled=false;
  scanTab.onclick();await flush();
  const fetch=context.fetch;
  let resume;
@@ -181,7 +218,7 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  };
  const pairing=byText(panel,"Enable uploads").onclick();await flush();
  events.pagehide();resume();await pairing;
- assert(rail.enabled);
+ assert(wardrobe.enabled);
  assert(!byText(panel,"test-pairing-value"));
 
  // Review a sequence, a crop and a manual scan with a separate latest frame.
@@ -196,7 +233,7 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  );
  await reviewTab.onclick();
  const [two,three,manual]=panel.children.filter(node=>node.tag==="article");
- assert(byText(two,"Main rail · "+new Date(review.captured_at).toLocaleString()));
+ assert(byText(two,"Camera 2 · "+new Date(review.captured_at).toLocaleString()));
  const evidence=card=>card.children.find(node=>node.className==="motion-frames"||node.className==="review-stills");
  const frames=card=>evidence(card).children.map(fig=>[fig.children[0].textContent,fig.children[1].src]);
  assert.deepEqual(frames(two),[["Before","/"+before],["After","/"+after]]);
@@ -244,5 +281,17 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  await plannerTab.onclick();
  assert(byText(panel,"Saved look"));assert(byText(panel,"out"));
  assert.equal(todayTab.textContent,"Today");
+ // The catalog and phone scan use the default wardrobe without naming any zones.
+ state.garments[0].scene_hint="Folded on the left";
+ await catalogTab.onclick();
+ assert(byText(panel,"Last scan: Folded on the left"));
+ await byText(panel,"Put away").onclick();
+ assert.deepEqual(JSON.parse(requests.find(r=>r.url.endsWith("/put-away")).body),{});
+ scanTab.onclick();await flush();
+ byLabel(panel,"1–4 ordered photos").files=[{size:800}];
+ await byText(panel,"Process photos").onclick();
+ const scan=requests.find(r=>r.url==="/api/captures");
+ assert.equal(scan.body.source,"phone");
+ assert(!("area_id" in scan.body));
  console.log("PASS: simulated enrollment preview, outfit builder, live preview, snapshots, pairing, cloud consent, learning references, passive counts and fresh inventory");
 })().catch(err=>{console.error(err);process.exitCode=1});

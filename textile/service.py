@@ -20,6 +20,14 @@ class MotionProcessingError(Exception):
 
 def uid(): return str(uuid4())
 def dump(x): return json.dumps(x,separators=(",",":"))
+
+def scene_hint(proposal):
+    box=proposal.get("bbox")
+    if not box: return ""
+    x,y=(box[0]+box[2])//2,(box[1]+box[3])//2
+    position=("upper","middle","lower")[y*3//1000]+" "+("left","centre","right")[x*3//1000]
+    kind=proposal.get("storage","unknown")
+    return position if kind=="unknown" else f"{kind} · {position}"
 def jpeg(raw):
     if not 0<len(raw)<=MAX_BYTES: raise ValueError("invalid image size")
     with Image.open(io.BytesIO(raw)) as im:
@@ -41,9 +49,10 @@ class Wardrobe:
     def state(self):
         with self.store.tx() as c:
             return {"areas":records(c.execute("SELECT * FROM areas ORDER BY name")),
-             "garments":records(c.execute("""SELECT g.*,i.art,i.swatch,
+             "garments":records(c.execute("""SELECT g.*,i.art,i.swatch,h.description AS scene_hint,
                  (SELECT count(*) FROM examples e WHERE e.garment_id=g.id AND e.kind='confirmed') AS learned
-                 FROM garments g LEFT JOIN illustrations i ON i.garment_id=g.id ORDER BY category,id""")),
+                 FROM garments g LEFT JOIN illustrations i ON i.garment_id=g.id
+                 LEFT JOIN scene_hints h ON h.garment_id=g.id AND h.observed_at=g.updated_at ORDER BY category,id""")),
              # Show the entire before/after sequence for manual review, including offline.
              "reviews":[decoded(r,"proposal","motion_frames") for r in c.execute("""
                 SELECT r.*,c.area_id,c.captured_at,json_extract(c.frames,'$[#-1]') AS latest,
@@ -122,7 +131,8 @@ class Wardrobe:
                 # A fixed camera supplies its own baseline, even after a phone or setup scan.
                 prior=None
                 if source!="motion":
-                    prior=c.execute("SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed' ORDER BY captured_at DESC LIMIT 1",(area_id,at)).fetchone()
+                    prior=c.execute("""SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed'
+                        AND (area_id!='auto' OR source=?) ORDER BY captured_at DESC LIMIT 1""",(area_id,at,source)).fetchone()
                 areas=records(c.execute("SELECT * FROM areas"))
                 garments=records(c.execute("SELECT * FROM garments"))
                 if self.model:
@@ -146,7 +156,8 @@ class Wardrobe:
                         garments,pending,context,areas,self.store.root)
                 else:
                     # Rank local candidates without changing inventory until the user confirms.
-                    paths,proposals=self._local_review(paths,prior,area_id,at)
+                    # A paired camera may see an item previously observed by another camera.
+                    paths,proposals=self._local_review(paths,prior,"auto" if source=="motion" else area_id,at)
                 with self.store.tx() as c:
                     self._apply(c,capture_id,area_id,at,paths,proposals,fixture is not None,source)
                     c.execute("UPDATE captures SET status='processed' WHERE id=?",(capture_id,))
@@ -199,7 +210,7 @@ class Wardrobe:
         # Deduplicate unresolved sightings with identical evidence/candidates, keeping original selection time.
         for r in c.execute("""SELECT r.*,c.captured_at AS old_at,cur.captured_at AS new_at
                 FROM reviews r JOIN captures c ON r.capture_id=c.id
-                JOIN captures cur ON cur.id=? AND cur.area_id=c.area_id
+                JOIN captures cur ON cur.id=? AND cur.area_id=c.area_id AND cur.source=c.source
                 WHERE r.status='pending' AND r.ref=?""",(capture_id,ref)):
             old=json.loads(r["proposal"])
             if p.action==old["action"] and p.garment_id==old["garment_id"] and set(p.candidates)==set(old["candidates"]):
@@ -214,6 +225,13 @@ class Wardrobe:
                 return r["id"]
         i=uid(); c.execute("INSERT INTO reviews VALUES(?,?,?,?,?)",(i,capture_id,p.model_dump_json(),ref,"pending"))
         return i
+
+    def _remember_scene(self,c,g,at,proposal):
+        hint=scene_hint(proposal)
+        if hint:
+            # Multi-camera events carry storage observations even on legacy paired areas.
+            c.execute("""INSERT OR REPLACE INTO scene_hints SELECT id,?,? FROM garments
+                         WHERE id=? AND updated_at=? AND (area_id='auto' OR ?)""",(at,hint,g,at,"storage" in proposal))
 
     def _suggest(self,c,ids,at,kind,review_ids=()):
         i=uid()
@@ -237,6 +255,8 @@ class Wardrobe:
         removed=[]; unresolved=[]
         for p in proposals:
             ref=self._crop(paths,p)
+            if (area=="auto" or source=="motion") and (hint:=scene_hint(p.model_dump())):
+                p=p.model_copy(update={"reason":f"View: {hint}. {p.reason}"})
             clear=threshold is not None and p.confidence>=threshold and not stale and p.garment_id not in conflicts
             if source=="motion":
                 # The baseline is historical. Only a middle view can show a removal,
@@ -250,9 +270,12 @@ class Wardrobe:
             if dest!=area and c.execute("SELECT 1 FROM captures WHERE area_id=? AND captured_at>? AND status='processed'",(dest,at)).fetchone(): clear=False
             if p.action=="add" and clear and p.evidence=="distinct_new" and p.category and p.bbox and not p.candidates and not p.garment_id:
                 if not c.execute("SELECT 1 FROM garments WHERE ref=?",(ref,)).fetchone():
-                    self._new(c,p.category,p.color,p.pattern,dest,at,ref,cap); continue
+                    g=self._new(c,p.category,p.color,p.pattern,dest,at,ref,cap)
+                    self._remember_scene(c,g,at,p.model_dump())
+                    continue
             if p.action=="present" and clear and p.evidence=="visible_in_storage" and p.garment_id and p.bbox and not (set(p.candidates)-{p.garment_id}):
                 self._transition(c,p.garment_id,"present",dest,at,p.reason,cap)
+                self._remember_scene(c,p.garment_id,at,p.model_dump())
                 # Unambiguous later view resolves single-ID return/presence reviews only.
                 for r in c.execute("""SELECT r.* FROM reviews r JOIN captures c ON r.capture_id=c.id
                           WHERE r.status='pending' AND c.area_id=? AND c.captured_at<=?""",(dest,at)).fetchall():
@@ -290,13 +313,15 @@ class Wardrobe:
                 if not category: raise ValueError("category required")
                 if c.execute("SELECT 1 FROM captures WHERE area_id=? AND captured_at>? AND status='processed'",(review["area_id"],at)).fetchone():
                     raise ValueError("older sighting: scan again before enrolling")
-                self._new(c,category,r.color or p["color"],r.pattern or p["pattern"],review["area_id"],at,review["ref"],review["capture_id"])
+                g=self._new(c,category,r.color or p["color"],r.pattern or p["pattern"],review["area_id"],at,review["ref"],review["capture_id"])
+                self._remember_scene(c,g,at,p)
             elif r.action in {"present","remove"}:
                 if not r.garment_id: raise ValueError("garment ID required")
                 if p["action"]=="count" and r.garment_id not in p["candidates"]:
                     raise ValueError("select a garment in this group")
                 # A confirmed group count does not identify all its members.
                 self._transition(c,r.garment_id,r.action,p.get("destination_area_id") or review["area_id"] if r.action=="present" else None,at,"user review",review["capture_id"])
+                if r.action=="present": self._remember_scene(c,r.garment_id,at,p)
                 if p["action"]=="count" and len(p["candidates"])>1:
                     p["candidates"].remove(r.garment_id)
                     if p["count"] is not None:

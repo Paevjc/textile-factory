@@ -67,7 +67,7 @@ class MotionEvents(unittest.TestCase):
         return {row["area_id"]: row for row in result.json()["areas"]}
 
     def test_local_opt_in_only_and_restart_revocation(self):
-        self.assertEqual(set(self.status()), {"rail", self.shelf})
+        self.assertEqual(set(self.status()), {"auto", "rail", self.shelf})
         self.assertFalse(self.status()[self.shelf]["enabled"])
         for area in ("drawer", "missing"):
             self.assertEqual(self.client.post(f"/api/motion/{area}/enable").status_code, 400)
@@ -148,7 +148,8 @@ class MotionEvents(unittest.TestCase):
             item = observation("add", 2, category="shirt", color="green")
             return httpx.Response(200, json={"status": "completed", "output": [{
                 "type": "message", "content": [{"type": "output_text",
-                "text": json.dumps({"proposals": [item.model_dump()]})}]}]})
+                "text": json.dumps({"same_view": True, "proposals": [
+                    dict(item.model_dump(), storage="hanging")]})}]}]})
 
         frames = (BEFORE, MOVING, AFTER)
         event = str(uuid4())
@@ -167,6 +168,29 @@ class MotionEvents(unittest.TestCase):
         self.assertEqual(self.status()["rail"]["last_frame_count"], 3)
         self.assertEqual(self.status()["rail"]["event_count"], 1)
         self.assertEqual(len(self.w.state()["garments"]), 1)
+        self.assertEqual(self.w.state()["garments"][0]["scene_hint"], "hanging · middle centre")
+
+    def test_moved_camera_cannot_automatically_remove_from_a_mixed_view(self):
+        """The paired camera supplies its own baseline and rejects a reframed removal."""
+        token = self.enable("auto")
+        garment = self.client.post("/api/garments", data={"category": "shirt"},
+            files={"photo": ("front.jpg", BEFORE, "image/jpeg")}).json()["id"]
+        self.w.capture(str(uuid4()), "auto", "phone", datetime.now(timezone.utc).isoformat(),
+                       [AFTER], fixture=[])
+        item = observation("remove", 1, g=garment, evidence="observed_removal")
+        scene = {"same_view": False, "proposals": [dict(item.model_dump(), storage="folded")]}
+        self.w.model = Astra(Mock())
+        self.w.model._request = Mock(return_value=scene)
+        response = self.send((BEFORE, MOVING, AFTER), area="auto", token=token)
+        self.assertEqual(response.status_code, 200)
+        content, schema, _ = self.w.model._request.call_args.args
+        self.assertIn("same_view", schema["properties"])
+        self.assertFalse(any(part.get("text", "").startswith("Prior area") for part in content))
+        state = self.w.state()
+        self.assertEqual(state["garments"][0]["availability"], "available")
+        self.assertEqual(state["reviews"][0]["proposal"]["action"], "review")
+        self.assertEqual(state["suggestions"], [])
+        self.assertEqual(state["history"], [])
 
     def test_one_front_photo_matches_a_folded_camera_view_only_after_confirmation(self):
         """Keep the team's example-based matching and the camera's ordered evidence."""

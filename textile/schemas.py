@@ -47,6 +47,13 @@ class Proposal(Strict):
 class Proposals(Strict):
     proposals: list[Proposal]
 
+class SceneProposal(Proposal):
+    storage: Literal["hanging","folded","stacked","other","unknown"]
+
+class SceneScan(Strict):
+    same_view: bool
+    proposals: list[SceneProposal]
+
 class Area(Strict):
     name: str = Field(min_length=1,max_length=60)
     kind: Literal["rail","shelf","drawer","other"]
@@ -61,7 +68,7 @@ class Resolution(Strict):
     pattern: str | None = None
 
 class PutAway(Strict):
-    area_id: str
+    area_id: str = "auto"
     occurred_at: datetime | None = None
 
 class Outfit(Strict):

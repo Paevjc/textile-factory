@@ -1,4 +1,6 @@
 import io
+import json
+import httpx
 import tempfile
 import unittest
 from uuid import uuid4
@@ -6,6 +8,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 from textile.api import create_app
+from textile.demo import proposal
+from textile.models import Astra
 from textile.schemas import now
 
 
@@ -49,6 +53,34 @@ class FrontPhoto(unittest.TestCase):
         self.assertTrue(g["ref"].endswith(".jpg"))
         self.assertEqual(self.client.get("/"+g["art"]).content, r.content)
         self.assertEqual(self.enroll(None).status_code, 400)
+
+    def test_no_location_needed_and_legacy_examples_still_match(self):
+        red = self.enroll("red").json()["id"]
+        result = self.client.post("/api/garments", data={"category":"shirt"},
+                                  files={"photo":("front.png",fixture("blue"))})
+        self.assertEqual(result.status_code,200,result.text)
+        res = self.client.post("/api/captures",data={"capture_id":str(uuid4()),"source":"phone","captured_at":now()},
+                               files=[("files",("before.png",fixture("red",True))),("files",("after.png",fixture()))])
+        self.assertEqual(res.status_code,200,res.text)
+        self.assertEqual(self.w.state()["reviews"][0]["proposal"]["candidates"][0],red)
+
+    def test_auto_scene_tracks_mixed_storage_and_rejects_camera_move(self):
+        def respond(request):
+            self.assertIn("same_view",json.loads(request.content)["text"]["format"]["schema"]["properties"])
+            return httpx.Response(200,json={"status":"completed","output":[{"type":"message","content":[
+                {"type":"output_text","text":json.dumps({"same_view":False,"proposals":items})}]}]})
+        items=[dict(proposal("add","shirt","red").model_dump(),storage="hanging",bbox=[0,0,300,300]),
+               dict(proposal("add","shirt","blue").model_dump(),storage="folded",bbox=[500,500,1000,1000])]
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            self.w.model=Astra(client)
+            self.w.threshold=.95
+            self.w.capture(str(uuid4()),"auto","camera",now(),[fixture("red")])
+            gs=self.w.state()["garments"]
+            self.assertEqual({g["scene_hint"] for g in gs},{"hanging · upper left","folded · lower right"})
+            items=[dict(proposal("remove",g=gs[0]["id"],evidence="observed_removal").model_dump(),storage="unknown")]
+            self.w.capture(str(uuid4()),"auto","camera",now(),[fixture("blue")])
+            self.assertTrue(all(g["availability"]=="available" for g in self.w.state()["garments"]))
+            self.assertEqual(self.w.state()["reviews"][0]["proposal"]["action"],"review")
 
     def test_changed_fold_requires_confirmation_and_learns_correction(self):
         red = self.enroll("red").json()["id"]

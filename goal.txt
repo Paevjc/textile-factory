@@ -8,7 +8,10 @@ Add clothes with one front photo. Cut away the background and render a
 consistent illustration for browsing. Preserve a separate photographic
 reference for matching. Never require side, hanging or folded setup photos.
 
-Use consented scans of a rail or shelf to compare before and after views.
+Never require users to define storage zones. Adapt to the camera view,
+including mixed hanging and folded items, without assuming a fixed layout.
+Use consented scans to compare before and after views. Reassess the scene
+when the camera moves; do not treat reframing as an inventory change.
 Rank likely identities from the front reference and confirmed examples of
 the same item. Ask for a quick correction when uncertain. Learn from the
 confirmed visible garment only, never from predictions or an empty space.

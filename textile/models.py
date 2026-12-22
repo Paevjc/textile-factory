@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import httpx
-from .schemas import Proposals
+from .schemas import Proposals, SceneScan
 
 MODEL = "gpt-6.3-astra"
 URL = "https://api.openai.com/v1/responses"
@@ -52,15 +52,27 @@ class Astra:
             "All fields required, use null where irrelevant. Confidence is action confidence, not calibrated probability. "
             "Do not add a hanger. A return requires garment in storage, not merely carried nearby."
         )
-        if area.get("sequence")=="motion":
+        motion=area.get("sequence")=="motion"
+        if motion:
             # Keep the same frame numbering in the prompt, evidence checks and stored batch.
             instructions += (
-                " This fixed camera sees only the scanned area. Leave destination_area_id null. "
+                " This sequence comes from one camera. Leave destination_area_id null. "
                 "Frame 0 is the baseline. Use only the final settled frame for add, present and count. "
                 "Only a three-frame sequence has a movement view (frame 1). Cite it for a directly observed removal. "
                 "With two frames or unclear movement, request review for a possible removal. "
                 "Skip unchanged items. Return an empty proposals list for no inventory change."
             )
+        # A camera ID separates its event history. It says nothing about the clothes in view.
+        automatic=area["id"]=="auto" or motion
+        if automatic:
+            instructions+=(
+                " The camera may cover several different storage regions. Infer each item's storage independently "
+                "from visible hooks, folds, stacks and surrounding surfaces. Reassess on every scan. Use unknown "
+                "when unclear. Give each visible item its own tight bounding box. Ignore old area names and "
+                "set destination_area_id to null. same_view is true only for comparable views with stable framing. "
+                "If the camera moved, ignore the old layout and do not infer a removal or changed count."
+            )
+            areas=[area]
         content=[{"type":"input_text","text":instructions+"\nScanned area: "+json.dumps(area)+"\nConfigured areas: "+json.dumps(areas)}]
         for i,path in enumerate(prior):
             content += [{"type":"input_text","text":f"Prior area view {i}"},image_part(path)]
@@ -77,7 +89,17 @@ class Astra:
             content.append({"type":"input_text","text":"Unresolved sighting "+json.dumps(review)})
             if review.get("ref"):
                 content.append(image_part(root/review["ref"]))
-        return Proposals.model_validate(self._request(content,Proposals.model_json_schema(),"wardrobe_actions")).proposals
+        schema=SceneScan if automatic else Proposals
+        result=schema.model_validate(self._request(content,schema.model_json_schema(),"wardrobe_actions"))
+        if automatic:
+            for p in result.proposals:
+                p.destination_area_id=None
+                if p.action in {"remove","count"} and (not result.same_view or not prior and len(frames)<2):
+                    p.action="review"
+                    p.evidence="ambiguous"
+                    p.count=None
+                    p.reason="No comparable earlier view. Check this sighting before changing inventory."
+        return result.proposals
 
     def rank(self, candidates, occasion):
         schema={"type":"object","additionalProperties":False,"properties":{"ranked":{"type":"array","items":{"type":"object","additionalProperties":False,"properties":{"candidate_id":{"type":"integer"},"reason":{"type":"string"}},"required":["candidate_id","reason"]}}},"required":["ranked"]}

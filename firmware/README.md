@@ -18,8 +18,8 @@ Use [esp32cam_motion](esp32cam_motion/esp32cam_motion.ino) for one fixed area pe
    python -m textile
    ```
 
-3. On the server computer open [the local app](http://127.0.0.1:8000). Use **Main rail** for hanging clothes. For folded clothes add a shelf in **Wardrobe** with **Camera visible** checked. The sample **Top shelf** and **Drawer** start hidden. Aim each device at a single area in even lighting, away from people and mirrors.
-4. Choose **Scan → Automatic cameras → Enable uploads** for one area. Replace `<LAN-IP>` in the displayed URL with the **server computer's private IPv4 address**. Keep the port and path. The token is displayed once and works for this area only. Repeat with a distinct token for each additional camera.
+3. On the server computer open [the local app](http://127.0.0.1:8000). Aim each device at a steady view in even lighting, away from people and mirrors. The same view can include hanging and folded items.
+4. In **Scan → Automatic cameras**, choose **Enable uploads** for **Wardrobe**. Replace `<LAN-IP>` in the displayed URL with the **server computer's private IPv4 address**. Keep the port and path, including `/events`. The token is displayed once. For a second device choose **Add camera** and use its own URL and token. Each camera compares only its own frames. A camera name does not determine how clothes are stored.
 5. In a private 115200 baud serial console with newline enabled, enter four lines in order at the prompts. Enter the Wi-Fi name, Wi-Fi password, complete HTTP upload URL and area token. Use a 2.4 GHz network reachable from the server. Never include the token in the URL, source, logs or screenshots. Choose **Hide token** after copying it.
 6. Wait for `Baseline saved on device.` Leave the target still, then move it and wait at least seven seconds. Check the serial HTTP status and **Refresh cameras**. A successful delivery returns 200. Open **Review** to compare Before, optional Movement and After offline. An enabled area indicates permission to upload, not a live connection.
 
@@ -44,7 +44,7 @@ Start with JPEG at VGA or QVGA if needed. Use a trusted LAN, no port forwarding,
 2. In Arduino IDE install the Espressif ESP32 board package, select XIAO ESP32S3 and enable PSRAM. Verify the camera board/pin mapping against the [Seeed camera guide](https://wiki.seeedstudio.com/xiao_esp32s3_camera_usage/).
 3. Open `wardrobe_camera/wardrobe_camera.ino`; compile and upload. This sketch targets modern Arduino-ESP32 (3.x); build compatibility has not been verified here.
 4. Start the Python backend on a trusted LAN. In the shell set TEXTILE_HOST to 0.0.0.0. Restrict inbound ports via the host firewall. Do not expose the backend on the internet.
-5. Open the serial monitor at 115200 baud, newline enabled. Enter SSID, passphrase and the backend camera endpoint at the prompts. The values are runtime-only; use a trusted local console. No credentials go in the source. Choose a camera-visible area ID (default rail).
+5. Open the serial monitor at 115200 baud, newline enabled. Enter SSID, passphrase and the backend camera endpoint at the prompts. The values are runtime-only; use a trusted local console. No credentials go in the source. Use `http://LAN_IP:8000/api/camera` without an area ID for automatic scene handling.
 6. Watch serial HTTP status and the browser review screen. Each JPEG POST has a UUID and the server assigns first-receipt time. Repeat retries use the same ID.
 
 The periodic capture proof of concept does not guarantee reliable before/during/after visibility. Test shirt removal from hanger, hanger removal, empty return, bulk return, browse without change, obstruction, and folded shelf movement on the actual wardrobe. Adjust angle, lighting and trigger before enabling unattended cloud usage. Use phone scans for hidden storage. Measure missed events, false updates, latency and cost. No production secrets provisioning, TLS, OTA or battery management is implemented.

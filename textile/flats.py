@@ -71,7 +71,8 @@ def nearest(c, image, area, at):
     query = signature(image)
     distances = {}
     for row in c.execute("""SELECT e.* FROM examples e JOIN garments g ON e.garment_id=g.id
-                            WHERE g.last_area_id=? AND e.created_at<=?""", (area, at)):
+                            WHERE (?='auto' OR g.last_area_id=? OR g.last_area_id='auto')
+                            AND e.created_at<=?""", (area, area, at)):
         dist = sum(abs(x-y) for x,y in zip(query, json.loads(row["features"])))
         key = row["garment_id"]
         # A corrected view wins exact-distance ties with the front reference.

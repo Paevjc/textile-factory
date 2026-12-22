@@ -25,7 +25,7 @@ MAX_FRAME_AGE = 5.0
 class CameraConnection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ip: str = Field(max_length=15)
-    area_id: str = Field(min_length=1, max_length=100)
+    area_id: str = Field(default="auto", min_length=1, max_length=100)
 
 class CameraSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")

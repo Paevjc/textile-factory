@@ -1,6 +1,6 @@
 # Camera capture plan
 
-Use one fixed camera per storage area. A rail and a shelf get separate views and separate comparisons. Both use the same garment catalog. The [classic ESP32-CAM firmware](../firmware/README.md#classic-esp32-cam) implements this mode. Manual capture and periodic upload remain separate options.
+Give each camera a fixed view. A single view can contain a rail and a shelf. When they are in separate locations, use two cameras with independent baselines. Both use the same garment catalog and require no manual storage zones. The [classic ESP32-CAM firmware](../firmware/README.md#classic-esp32-cam) implements this mode. Manual capture and periodic upload remain separate options.
 
 ## How many photos?
 
@@ -32,7 +32,7 @@ If the camera misses the movement, two views can establish that the scene change
 
 ## Device and backend behavior
 
-1. Pair each camera with one visible area. Retain a separate baseline for each camera. Re-establish it after the camera moves. Phone scans should never replace a fixed camera's baseline.
+1. Pair each camera separately. Retain a distinct baseline for each camera. Re-establish it after the camera moves. Phone scans should never replace a fixed camera's baseline. If cloud analysis finds the views incomparable, removal and count proposals go to review.
 2. Decode each VGA JPEG at 80 × 60. Subtract the median brightness shift and count pixels that differ by more than 22 gray levels. A change affecting at least 3% starts a burst. These are starting values pending physical tests. A covered lens or a burst that lasts 15 seconds triggers a 15-second cooldown.
 3. When the view settles, compare it with the original baseline. For a lasting change, send the selected frames in chronological order with one area ID, capture ID and time. Retry a failed delivery with the same ID, time and images. Advance the baseline after acknowledgment.
 4. In cloud mode, Astra compares the sequence with the catalog. The backend checks the proposed action, evidence, confidence and timestamps before updating the database. Additions, sightings and counts require the settled view. Automatic removals require a distinct middle frame showing the identified garment leaving. Uncertain proposals go to passive review. Only user confirmation creates wear history.

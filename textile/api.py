@@ -65,11 +65,11 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         art,swatch=illustration(jpeg(photo.file.read(MAX_BYTES+1)),tolerance)
         return Response(art,media_type="image/png",headers={"X-Swatch":swatch,"Cache-Control":"no-store"})
     @app.post("/api/garments")
-    def enroll(photo:UploadFile, category:Category=Form(...), area_id:str=Form(...),
+    def enroll(photo:UploadFile, category:Category=Form(...), area_id:str=Form("auto"),
                color:str=Form("",max_length=50), tolerance:int=Form(38,ge=0,le=180)):
         return {"id":w.enroll(photo.file.read(MAX_BYTES+1),category,color,area_id,tolerance)}
     @app.post("/api/captures")
-    async def captures(capture_id:UUID=Form(...),area_id:str=Form(...),source:str=Form(...),
+    async def captures(capture_id:UUID=Form(...),area_id:str=Form("auto"),source:str=Form(...),
                        captured_at:str=Form(...),files:list[UploadFile]=File(...)):
         if source not in {"phone","setup","camera"}: raise HTTPException(400,"invalid source")
         if not 1<=len(files)<=4: raise HTTPException(400,"1–4 images required")
@@ -77,8 +77,9 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         try: return await run_in_threadpool(w.capture,str(capture_id),area_id,source,captured_at,raw)
         except (ValueError,UnidentifiedImageError,Image.DecompressionBombError): raise
         except Exception: raise HTTPException(502,"capture processing failed; check model configuration and retry same capture ID")
+    @app.post("/api/camera")
     @app.post("/api/camera/{area_id}")
-    async def camera(area_id:str,request:Request,x_capture_id:UUID=Header(...)):
+    async def camera(request:Request,area_id:str="auto",x_capture_id:UUID=Header(...)):
         if request.headers.get("content-type","").split(";")[0]!="image/jpeg": raise HTTPException(415,"JPEG required")
         raw=bytearray()
         async for chunk in request.stream():
