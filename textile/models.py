@@ -52,7 +52,18 @@ class Astra:
             "All fields required, use null where irrelevant. Confidence is action confidence, not calibrated probability. "
             "Do not add a hanger. A return requires garment in storage, not merely carried nearby."
         )
-        automatic=area["id"]=="auto"
+        motion=area.get("sequence")=="motion"
+        if motion:
+            # Keep the same frame numbering in the prompt, evidence checks and stored batch.
+            instructions += (
+                " This sequence comes from one camera. Leave destination_area_id null. "
+                "Frame 0 is the baseline. Use only the final settled frame for add, present and count. "
+                "Only a three-frame sequence has a movement view (frame 1). Cite it for a directly observed removal. "
+                "With two frames or unclear movement, request review for a possible removal. "
+                "Skip unchanged items. Return an empty proposals list for no inventory change."
+            )
+        # A camera ID separates its event history. It says nothing about the clothes in view.
+        automatic=area["id"]=="auto" or motion
         if automatic:
             instructions+=(
                 " The camera may cover several different storage regions. Infer each item's storage independently "

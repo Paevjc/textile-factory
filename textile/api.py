@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -15,6 +16,7 @@ from .schemas import Category
 from .models import Astra, MODEL
 from .demo import scenario
 from .camera import CameraManager, CameraConnection, CameraSnapshot, CameraError
+from .motion import motion_router, LOCAL
 
 def create_app(root=None, model=None, threshold=None, camera_transport=None):
     if model is None and os.environ.get("TEXTILE_MODE","offline")=="cloud":
@@ -24,7 +26,18 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     w=Wardrobe(root or os.environ.get("TEXTILE_DATA_DIR","data"),model,threshold)
     # Single-worker prototype: interrupted requests are retryable after restart.
     with w.store.tx() as c: c.execute("UPDATE captures SET status='failed' WHERE status='processing'")
-    app=FastAPI(title="Textile Factory",version="0.2.0")
+    app=FastAPI(title="Textile Factory",version="0.3.0")
+    camera_lan=os.getenv("TEXTILE_CAMERA_LAN")=="1"
+    app.include_router(motion_router(w,camera_lan))
+    if camera_lan:
+        # In camera-only LAN mode the catalog, photos, manual capture and UI stay on loopback.
+        @app.middleware("http")
+        async def camera_only(request:Request,call_next):
+            local=request.client and request.client.host in LOCAL and request.url.hostname in LOCAL
+            event=request.method=="POST" and re.fullmatch(r"/api/camera/[A-Za-z0-9_-]{1,36}/events",request.url.path)
+            if not local and not event:
+                return JSONResponse({"detail":"local access only"},status_code=403)
+            return await call_next(request)
     live=CameraManager(camera_transport)
     app.state.live_camera=live
     app.state.wardrobe=w

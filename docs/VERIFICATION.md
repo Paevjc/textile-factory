@@ -17,3 +17,38 @@ Run the local application, use the synthetic demo, then test real photos with a 
 - Node.js simulated DOM smoke test passed for startup, connect, preview, capture without interrupting preview, stop, restart, and navigation cleanup. Browser-level visual testing remains outstanding.
 - Real Uvicorn HTTP smoke test with an injected simulated ESP32 transport passed: stream proxy, fresh frame status, snapshot while streaming, idempotent retry, stop and disconnect. The simulated camera received only the connection probe and one stream request.
 - No physical camera, actual private wardrobe images, real IP configuration or live cloud account was used. Hardware verification is pending. Continuous motion-triggered capture remains disabled.
+
+## Classic ESP32-CAM bench check
+
+This check covers a classic ESP32-CAM on a CH340 serial carrier. It does not validate the XIAO reference firmware.
+
+- The bootloader identified an original ESP32. Windows rejected a request to change the serial settings. The existing 115200 8N1 configuration worked.
+- The installed firmware listed stored JPEGs but did not advertise a camera address or send a live JPEG during the serial observation. No stored photos were opened.
+- A temporary RAM diagnostic used the AI Thinker camera pin assignments. The sensor returned the OV2640 identifiers `0x26` and `0x42`. The first DMA attempt returned no samples. Direct GPIO sampling at a slower sensor data clock returned two fresh JPEGs. Both decoded at 160 × 120 pixels in memory, one at 1,501 bytes and the other at 1,487 bytes. The test did not save or upload the frames. The board restarted into its original firmware.
+- This verifies the camera sensor and a low-resolution capture path. Wi-Fi delivery, the live viewer, sustained timing, image quality for garment recognition and real Astra inference remain unverified.
+
+### Image counts and area isolation
+
+An additional local check used synthetic JPEGs, a temporary database and a mocked Astra transport. A setup photo created one reference garment. A rail event supplied three new images. The mock received five images because the adapter included a prior view and a catalog reference. The first shelf event supplied two images and the mock received three. The next rail request used the last rail image as its prior, even though the shelf was scanned more recently. Retrying a processed batch with the same ID, timestamp and bytes did not repeat inference.
+
+Those results describe the original manual capture pipeline. Automatic events carry their own baseline and skip that extra prior image.
+
+## Automatic camera integration (v0.3)
+
+### Verified without flashing
+
+- Arduino CLI 1.6.1 compiled `firmware/esp32cam_motion` with Arduino-ESP32 3.3.13 and `esp32:esp32:esp32cam`. The build used 1,032,698 bytes of program storage (32%) and 79,136 bytes of global RAM (24%). These numbers exclude runtime allocations. The local checkout path contained an apostrophe, so the CLI built a temporary copy. All three source hashes matched after compilation.
+- Five host C++ detector tests passed with MSVC and warnings treated as errors. The tests cover noise, brightness, independent rail and shelf views, transient changes, the settling interval, frame selection, obstruction, retries, reset and timer rollover. Reproduce with the command in [AGENTS.md](../AGENTS.md#camera-testing-and-handover).
+- Additional temporary host simulations exercised the sketch with synthetic camera buffers, a simulated clock and a local mock transport. They checked fresh-frame filtering, two- and three-part multipart bodies, private address validation, HTTP 503 followed by 200 with the same ID and images, HTTP 403 pause and serial reset. These checks do not measure physical capture latency or wireless reliability.
+- 40 Python tests passed, including the original workflows, front-photo enrollment, an offline folded-item shortlist, learned examples, motion evidence checks, separate locations, session revocation, LAN restrictions and stale delivery. With a mocked Astra transport and no catalog, three scene frames produced exactly three image inputs despite an earlier phone scan. An acknowledged retry did not repeat analysis.
+- Python byte-compilation, JavaScript syntax and the Node.js simulated frontend tests passed. Headless Microsoft Edge against real local Uvicorn exercised the combined app at 1200 and 375 pixels wide with synthetic garment drawings. It enrolled a front photo, added a visible shelf, paired the rail, uploaded and retried one event, displayed a passive review count, revoked the token, showed the three frames and saved a confirmed reference. The garment became unavailable and wear history stayed empty.
+
+### Mixed wardrobe views
+
+The storage inference update was tested with synthetic images and a mocked model. An event from an existing camera carried its own baseline and produced a hanging-item position hint. A simulated camera move on the default Wardrobe view routed a proposed removal to review, leaving the garment available and wear history empty. The Edge check enrolled clothes without storage setup, added two camera slots, paired the default camera, retried an upload and confirmed that removing a garment updated the planned outfit without recording wear. No physical device or live cloud inference was used for this check.
+
+### Physical tests still open
+
+No motion firmware was written to the bench board. Test VGA capture and PSRAM first, followed by thumbnail decoding, Wi-Fi upload, interruption and recovery, missed fast removals, lighting changes, folded stacks and simultaneous updates across areas. Use the [board setup](../firmware/README.md#classic-esp32-cam) and [test matrix](../AGENTS.md#camera-testing-and-handover). Record actual timings, missed actions and false changes alongside the build version. No live Astra call was made. Access, garment recognition accuracy, confidence calibration, response times and cost remain unverified.
+
+The separate CameraWebServer live preview and one stationary browser control have since been verified on physical hardware. See the [current project status and blind test procedure](CONTEXT.md) for those results and the remaining side-view trials.

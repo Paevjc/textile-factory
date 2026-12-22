@@ -1,17 +1,18 @@
 (() => {
 "use strict";
-const $=s=>document.querySelector(s), panel=$("#panel");
+const $=s=>document.querySelector(s), panel=$("#panel"),nav=document.querySelectorAll("#nav button");
 const E=(tag,text="",cls="")=>{const n=document.createElement(tag); n.textContent=text;n.className=cls;return n};
 function newUuid(){const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join("-")}
  let state,health,tab=globalThis.location?.hash==="#removal-test"?"scan":"outfit",currentSuggestion=null;
  const slots=[["Layers",new Set(["jacket"])],["Tops",new Set(["shirt","t-shirt","polo","sweater"])],["Bottoms",new Set(["trousers","jeans","shorts"])]];
  const look=[undefined,undefined,undefined];
  let cleanupUpload;
-let cameraCleanup=null,cameraAddress="";
+let cameraCleanup=null,cameraAddress="",showRail=false;
 const tops=new Set(["shirt","t-shirt","polo","sweater"]),bottoms=new Set(["trousers","jeans","shorts"]);
 const msg=(text,ok=false)=>{const n=$("#message");n.textContent=text;n.className=ok?"success":""};
-async function api(url,data,method="POST"){
- const opt=data===undefined?{}:{method,body:data instanceof FormData?data:JSON.stringify(data),headers:data instanceof FormData?{}:{"content-type":"application/json"}};
+// Camera pairing uses a bodyless POST. Keep ordinary reads as GETs.
+async function api(url,data,method=data===undefined?"GET":"POST"){
+ const opt=data===undefined?{method,cache:"no-store"}:{method,body:data instanceof FormData?data:JSON.stringify(data),headers:data instanceof FormData?{}:{"content-type":"application/json"}};
  const res=await fetch(url,opt), body=await res.json();if(!res.ok)throw Error(typeof body.detail==="string"?body.detail:JSON.stringify(body.detail));return body;
 }
 const run=fn=>async()=>{try{msg("");await fn();await refresh();msg("Updated.",true)}catch(e){msg(e.message)}};
@@ -20,7 +21,14 @@ function select(items,selected="",placeholder="Select…"){const n=E("select");n
 function label(text,node){let l=E("label",text);l.append(node);return l}
 function input(type,value=""){let n=E("input");n.type=type;n.value=value;return n}
 const garments=()=>state.garments, garment=id=>garments().find(g=>g.id===id), name=g=>g?g.color+" "+g.category+" ("+g.id.slice(0,6)+")":"Unknown";
-const byArea=id=>state.areas.find(a=>a.id===id)?.name||"Unknown area";
+// Reserve the next free display name for the original rail, even in older catalogs.
+function nextCameraName(cameras){
+ const names=new Set(cameras.map(camera=>camera.name));
+ let n=2;
+ while(names.has("Camera "+n))n++;
+ return "Camera "+n;
+}
+const byArea=id=>id==="rail"?nextCameraName(state.areas.filter(a=>a.visible)):state.areas.find(a=>a.id===id)?.name||"Wardrobe";
 const idSelect=arr=>arr.map(g=>[g.id,name(g)]);
  function photo(g,real=false){const a=E("article");if(g?.ref){const im=E("img");im.src="/"+(real?g.ref:g.art||g.ref);im.alt=name(g);im.loading="lazy";a.append(im)}a.append(E("h3",name(g)),E("p",g?.availability||"",g?.availability==="available"?"ok":"warn"));if(g?.learned)a.append(E("small",`${g.learned} confirmed views`));return a}
 function preview(ids){const grid=E("div","","preview");ids.filter(Boolean).forEach(id=>grid.append(photo(garment(id)||state.archived_garments?.find(g=>g.id===id))));return grid}
@@ -38,6 +46,114 @@ function catalog(){panel.append(E("h2","Wardrobe catalog"));const grid=E("div","
   grid.append(a)
  });
  panel.append(grid);if(!garments().length)panel.append(E("p","Choose + Add clothes to start."))
+}
+// Manage push cameras independently so status updates never restart the manual preview.
+function motionPanel(){
+ const section=E("article","","camera-panel motion-panel"),heading=E("div","","row");
+ const refreshButton=E("button","Refresh cameras"),notice=E("p","","muted"),status=E("p","","warn");
+ const areas=E("fieldset","","motion-areas"),setup=E("div","","motion-setup");
+ const token=E("code"),endpoint=E("code"),title=E("strong"),hide=E("button","Hide token");
+ const port=location.port||"80";
+ let mounted=true,busy=false,info,setupArea=null,tokenVersion=0;
+ status.setAttribute("role","status");
+ areas.setAttribute("aria-label","Camera uploads");
+ heading.append(E("h2","Automatic cameras"),refreshButton);
+ section.append(heading,E("p","Each ESP32-CAM checks its own view every 5 seconds. It sends 2–3 photos when a change lasts."),notice,status,areas);
+ panel.append(section);
+
+ // The token lives only in this text node. Clear it even if the browser caches the page.
+ function hideToken(){
+   tokenVersion++;token.textContent="";endpoint.textContent="";setupArea=null;setup.hidden=true;
+ }
+ hideToken();hide.type="button";hide.onclick=hideToken;
+ window.addEventListener("pagehide",hideToken);
+ setup.append(title,E("p","In the camera’s serial monitor at 115200 baud, send four lines in order. Enter the Wi-Fi name, Wi-Fi password, upload URL and token. Replace <LAN-IP> with this computer’s private IPv4 address."),
+   E("strong","Upload URL"),endpoint,E("strong","Camera token"),token,
+   E("p","Copy the token before hiding it or leaving Scan. Disable and re-enable uploads to replace it. Restarting the server clears all pairings."),hide);
+
+ function showAreas(){
+   if(!info.can_manage||!info.areas.some(a=>a.area_id===setupArea&&a.enabled))hideToken();
+   areas.replaceChildren();
+   if(!info.can_manage)areas.append(E("p","Manage cameras on the server computer at http://127.0.0.1:"+port+".","muted"));
+   if(info.lan_required)areas.append(E("p","Local connections only. For hardware tests on a trusted network, start the server with TEXTILE_CAMERA_LAN=1 before pairing. A restart clears all pairings.","warn"));
+   for(const area of info.areas){
+     if(area.area_id==="rail"&&!showRail)continue;
+     const row=E("div","","motion-area"),details=E("div"),name=E("div","","motion-name");
+     name.append(E("strong",area.name),E("span",area.enabled?"Enabled":"Disabled",area.enabled?"ok":"muted"));
+     const count=area.event_count+(area.event_count===1?" event":" events");
+     const last=area.last_event_at?count+" · Latest event "+area.last_status+" · "+area.last_frame_count+" photos · "+new Date(area.last_event_at).toLocaleString():"No events yet";
+     details.append(name,E("p",last,area.last_status==="failed"?"warn":"muted"));row.append(details);
+     if(info.can_manage){
+       const action=E("button",area.enabled?"Disable uploads":"Enable uploads",area.enabled?"":"primary");
+       action.type="button";action.setAttribute("aria-label",action.textContent+" for "+area.name);
+       action.onclick=()=>perform(()=>toggle(area));row.append(action);
+     }
+     areas.append(row);
+     if(area.area_id===setupArea)areas.append(setup);
+   }
+   if(info.can_manage)areas.append(action("Add camera",()=>perform(addCamera)));
+ }
+
+ // Reuse the original endpoint before allocating new ones. Pairing is always explicit.
+ async function addCamera(){
+   if(!showRail&&info.areas.some(a=>a.area_id==="rail")){
+     showRail=true;showAreas();return;
+   }
+   await api("/api/areas",{name:nextCameraName(info.areas),kind:"other",visible:true});
+   if(mounted)await load();
+ }
+
+ // Only explicit enablement lets this camera submit events for processing.
+ async function toggle(area){
+   const enable=!area.enabled,version=tokenVersion;
+   if(enable){
+     if(setupArea!==null)throw Error("Copy and hide the current token before setting up another camera.");
+     // Restarting for LAN access may have also switched the server to cloud mode.
+     const current=await api("/health");
+     if(!mounted||version!==tokenVersion)return;
+     if(current.mode!==health.mode)throw Error("The server mode changed. Reload the page before pairing.");
+     if(current.mode==="cloud"&&!window.confirm("Allow automatic cloud analysis for "+area.name+"? Event photos, wardrobe references and confirmed examples will be sent to Astra."))return;
+   }
+   const url="/api/motion/"+encodeURIComponent(area.area_id)+(enable?"/enable":"/disable");
+   const result=await api(url,undefined,"POST");
+   if(!mounted)return;
+   area.enabled=enable;
+   if(enable&&version===tokenVersion){
+     setupArea=area.area_id;title.textContent="Set up "+area.name;
+     endpoint.textContent="http://<LAN-IP>:"+port+result.path;
+     token.textContent=result.token;setup.hidden=false;
+   }
+   showAreas();
+ }
+
+ // Serialize requests so a late refresh cannot undo a newer enable or disable.
+ async function perform(task){
+   if(!mounted||busy)return;
+   busy=true;areas.disabled=refreshButton.disabled=true;status.textContent="";
+   try{await task()}
+   catch(err){if(mounted)status.textContent=err.message}
+   finally{busy=false;areas.disabled=refreshButton.disabled=false}
+ }
+ async function load(){
+   const next=await api("/api/motion");if(!mounted)return;
+   info=next;
+   const rail=info.areas.find(a=>a.area_id==="rail");
+   if(rail){
+     // Keep Camera 2 visible when returning to a setup that already has Camera 3.
+     if(rail.enabled||rail.event_count||info.areas.some(a=>/^Camera \d+$/.test(a.name)))showRail=true;
+     rail.name=nextCameraName(info.areas);
+   }
+   info.areas.sort((a,b)=>(b.area_id==="auto")-(a.area_id==="auto")||a.name.localeCompare(b.name,undefined,{numeric:true}));
+   notice.textContent=health.mode==="cloud"?"Cloud mode sends each enabled camera’s event photos, wardrobe references and confirmed examples to Astra automatically.":"Local mode suggests colour matches for review. Photos stay local.";
+   showAreas();
+ }
+ refreshButton.type="button";
+ refreshButton.onclick=()=>perform(async()=>{
+   // Include newly arrived inventory and review items on the next tab switch.
+   await loadState();await load();
+ });
+ perform(load);
+ return ()=>{mounted=false;hideToken();window.removeEventListener("pagehide",hideToken)};
 }
 // Motion hints are ephemeral: no snapshot, inventory event or network request.
 function motionTracker(image,output){
@@ -64,7 +180,7 @@ function motionTracker(image,output){
 }
 function cameraPanel(){
  const section=E("article","","camera-panel");
- section.append(E("h2","Live wardrobe camera"),E("p","Point the ESP32 camera at your wardrobe. Preview tracks changes locally. Use Capture & process to check the clothes in view.","muted"));
+ section.append(E("h2","Live wardrobe camera"),E("p","Point the ESP32 camera at your wardrobe. CameraWebServer preview tracks changes locally. Use Capture & process to check the clothes in view.","muted"));
  const address=input("text",cameraAddress);address.placeholder="192.168.x.x";address.autocomplete="off";address.setAttribute("aria-label","Camera IPv4 address");
  const controls=E("div","","row"),actions=E("div","","row"),status=E("p","Checking camera…","muted"),viewport=E("div","","camera-viewport");
  status.setAttribute("role","status");status.setAttribute("aria-live","polite");
@@ -96,9 +212,10 @@ function cameraPanel(){
    await api("/api/live-camera/snapshot",{capture_id:requestId});
    requestId=null;
    // Update inventory state without rerendering or interrupting the live image.
-   state=await api("/api/state");msg("Snapshot processed. Check Review for unresolved sightings.",true)
+   const next=await api("/api/state");if(!mounted)return;
+   setState(next);msg("Snapshot processed. Check Review for unresolved sightings.",true)
  },"primary");
- const review=localButton("Open review",async()=>{tab="reviews";await refresh()});
+ const review=localButton("Open review",()=>openTab("reviews"));
  function syncButtons(){
    const isConnected=Boolean(info?.connected),streaming=Boolean(info?.streaming);
    connect.disabled=busy||previewing||streaming;
@@ -125,12 +242,12 @@ function cameraPanel(){
  const jump=E("a","Go to removal test");jump.href="#removal-test";
  controls.append(label("Camera IPv4",address),connect,jump);
  actions.append(start,stop,capture,disconnect,review);
- section.append(controls,status,viewport,motion,actions,E("p",health.mode==="cloud"?"Cloud vision checks hanging and folded items per snapshot using prior scans and references.":"Local mode: motion and colour hints only. No cloud requests.","muted"));
+ section.append(controls,status,viewport,motion,actions,E("p",health.mode==="cloud"?"Cloud vision checks hanging and folded items per snapshot using prior scans, references and confirmed examples.":"Local mode gives motion and colour hints. Photos stay local.","muted"));
  const test=removalTest();
  section.append(test.node);
  panel.append(section);syncButtons();poll();
  const timer=setInterval(poll,1500);
- cameraCleanup=()=>{mounted=false;clearInterval(timer);stopImage();test.close()};
+ return ()=>{mounted=false;clearInterval(timer);stopImage();test.close()};
 }
 function removalTest(){
  const node=E("section","","removal-test"), frames=E("div","","preview"),controls=E("div","","row");
@@ -208,14 +325,85 @@ function removalTest(){
  show();sync();
  return {node,close(){closed=true;clear()}};
 }
- function scan(){cameraPanel();panel.append(E("h2","Scan a storage area"),E("p",health.mode==="cloud"?"Selected photos and confirmed examples will be sent to the cloud vision model.":"Local colour matching suggests possibilities for review. Keep the camera still and compare before and after views."));
+function scan(){
+ const stopMotion=motionPanel(),stopLive=cameraPanel();
+ cameraCleanup=()=>{stopMotion();stopLive()};
+ panel.append(E("h2","Scan a storage area"),E("p",health.mode==="cloud"?"Selected photos and confirmed examples will be sent to the cloud vision model.":"Local colour matching suggests possibilities for review. Keep the camera still and compare before and after views."));
  const files=input("file");files.accept="image/jpeg,image/png,image/webp";files.multiple=true;const row=E("div","","row");
  let capture=null;files.onchange=()=>capture=null;
  row.append(label("1–4 ordered photos",files),button("Process photos",async()=>{if(!files.files.length)throw Error("Choose photos");if(!capture)capture={id:newUuid(),at:new Date().toISOString()};const f=new FormData();f.append("capture_id",capture.id);f.append("captured_at",capture.at);f.append("source","phone");for(const file of files.files)f.append("files",file);await api("/api/captures",f);capture=null;tab="reviews"},"primary"));panel.append(row);
  if(health.mode==="offline"){panel.append(E("h3","Synthetic demonstration"),E("p","Scripted events for testing the workflow, not AI predictions.","muted"));const d=E("div","","row");for(const step of ["setup","rescan","remove","empty-hanger","return","ambiguous"])d.append(button(step,()=>api("/api/demo/"+step,{})));panel.append(d)}}
+// Passive updates touch only the two labels. Keep forms and live video mounted.
+function showCounts({reviews,selections}){
+ for(const button of nav){
+   const key=button.dataset.tab;
+   if(key!=="reviews"&&key!=="today")continue;
+   const count=key==="reviews"?reviews:selections;
+   const title=key==="reviews"?"Review":"Today";
+   const text=count>0?title+" ("+count+")":title;
+   if(button.textContent!==text)button.textContent=text;
+ }
+}
+function setState(next){
+ state=next;
+ showCounts({reviews:state.reviews.length,selections:state.suggestions.filter(s=>s.kind==="selection").length});
+}
+let checkingCounts=false;
+async function checkCounts(){
+ if(!state||document.hidden||checkingCounts)return;
+ checkingCounts=true;
+ const previous=state;
+ try{
+   const counts=await api("/api/motion/notifications");
+   if(state===previous)showCounts(counts);
+ }catch{
+   // Preserve the last counts during a network interruption. The next poll retries.
+ }finally{checkingCounts=false}
+}
+
+// Fetch current inventory on entry. A slow response cannot replace a newer view.
+async function openTab(target){
+ tab=target;
+ if(tab==="scan"){render();return}
+ const pending=E("p","Loading wardrobe…","muted");
+ render(()=>panel.append(pending));
+ try{
+   const next=await api("/api/state");
+   if(panel.children[0]!==pending)return;
+   setState(next);render();
+ }catch(err){pending.textContent="Unable to load the wardrobe. "+err.message;pending.className="warn"}
+}
+
+// Label the exact image the server can learn. A crop can differ from every scene frame.
+function reviewEvidence(card,r){
+ const frames=r.motion_frames;
+ const area=byArea(r.area_id),strip=E("div","",frames?.length?"motion-frames":"review-stills");
+ let reference;
+ function addFrame(path,caption,isReference=false){
+   if(!/^images\/[\w-]+\.jpg$/.test(path))return;
+   const figure=E("figure"),image=E("img"),title=E("figcaption",caption);
+   image.src="/"+path;image.alt=area+" · "+caption;image.loading="lazy";
+   if(isReference){
+     reference=caption;
+     title.append(E("span","Reference","reference-label"));
+   }
+   figure.append(title,image);strip.append(figure);
+ }
+ if(frames?.length){
+   const labels=frames.length===3?["Before","Movement","After"]:["Before","After"];
+   const index=frames[r.proposal.frame]===r.ref?r.proposal.frame:frames.indexOf(r.ref);
+   frames.forEach((path,i)=>addFrame(path,labels[i],i===index));
+   if(r.ref&&index===-1)addFrame(r.ref,"Detail",true);
+   card.append(E("p",area+" · "+new Date(r.captured_at).toLocaleString(),"muted"));
+ }else{
+   if(r.ref)addFrame(r.ref,"Sighting",true);
+   if(r.latest&&r.latest!==r.ref)addFrame(r.latest,"Latest frame");
+ }
+ card.append(strip);
+ return reference;
+}
 function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.reviews.length)panel.append(E("p","No unresolved sightings."));
- for(const r of state.reviews){const p=r.proposal,a=E("article");if(r.ref){let im=E("img");im.src="/"+r.ref;im.style.maxWidth="180px";im.alt="Sighting";a.append(im)}
-  if(r.latest&&r.latest!==r.ref){const latest=E("img");latest.src="/"+r.latest;latest.alt="Latest frame";latest.style.maxWidth="180px";a.append(label("Latest frame",latest))}
+ for(const r of state.reviews){const p=r.proposal,a=E("article"),reference=reviewEvidence(a,r);
   a.append(E("h3",p.count===null?"Check this sighting":(p.count+" of "+p.candidates.length+" similar garments visible")),E("p",p.reason));
   const candidates=[...new Set([p.garment_id,...p.candidates].filter(Boolean))];
  const g=select(idSelect(garments()),p.garment_id||candidates[0]||"");const cat=select(["shirt","t-shirt","polo","trousers","jeans","shorts","jacket","sweater","other"].map(x=>[x,x]),p.category||"");const color=input("text",p.color||""),pattern=input("text",p.pattern||"");
@@ -224,11 +412,11 @@ function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.review
    const card=photo(garment(id),true);
    card.append(action("Select",()=>{g.value=id;g.onchange()}));choices.append(card)
   }
-  g.onchange=()=>{learn.checked=false;[...choices.children].forEach((el,j)=>el.classList.toggle("chosen",candidates[j]===g.value))};
+  g.onchange=()=>{learn.checked=false;learn.disabled=!g.value;[...choices.children].forEach((el,j)=>el.classList.toggle("chosen",candidates[j]===g.value))};
   g.onchange();a.append(choices);
   const confirm=action=>api("/api/reviews/"+r.id,{action,garment_id:g.value,learn:learn.checked});
   const row=E("div","","row");row.append(label("Existing item",g));
-  if(p.action!=="count"&&p.evidence!=="absence")row.append(label("Learn this view (only if the first image clearly shows this item alone)",learn));
+  if(reference&&p.action!=="count"&&p.evidence!=="absence")row.append(label("Learn this view (only if “"+reference+"” clearly shows this item alone)",learn));
   row.append(button("Confirm in storage",()=>confirm("present")),button("Confirm removed",()=>confirm("remove")),button("Dismiss",()=>api("/api/reviews/"+r.id,{action:"dismiss"})));
   const more=E("details"),fields=E("div","","row");
   fields.append(label("Category",cat),label("Colour",color),label("Pattern",pattern),button("Add as new",()=>api("/api/reviews/"+r.id,{action:"add",category:cat.value,color:color.value,pattern:pattern.value})));
@@ -344,10 +532,27 @@ function today(){panel.append(E("h2","Today's outfit"),E("p","Only confirmed out
 function planner(){panel.append(E("h2","Saved outfits and date planner"));for(const f of state.favorites){const a=E("article");a.append(E("h3",f.name),preview(f.ids));const day=input("date",localDate());a.append(label("Date",day),button("Schedule",()=>api("/api/plans",{date:day.value,favorite_id:f.id})));panel.append(a)}
  panel.append(E("h3","Planned outfits"));for(const p of state.plans){let a=E("article");a.append(E("h3",p.date),preview(p.ids),E("p","Availability reflects current inventory, not the planned date.","muted"));const t=select(idSelect(garments().filter(g=>tops.has(g.category))),p.ids.find(i=>tops.has(garment(i)?.category))),b=select(idSelect(garments().filter(g=>bottoms.has(g.category))),p.ids.find(i=>bottoms.has(garment(i)?.category))),l=select(idSelect(garments().filter(g=>g.category==="jacket")),p.ids.find(i=>garment(i)?.category==="jacket")||"","No jacket");a.append(t,b,l,button("Update this date only",()=>api("/api/plans",{date:p.date,favorite_id:p.favorite_id,garment_ids:[t.value,b.value,l.value].filter(Boolean)})));panel.append(a)}}
 function history(){panel.append(E("h2","Confirmed wear history"));for(const h of state.history){let a=E("article");a.append(E("h3",new Date(h.worn_at).toLocaleString()),preview(h.ids));panel.append(a)}if(!state.history.length)panel.append(E("p","No confirmed outfits yet."))}
- function render(){if(cleanupUpload){cleanupUpload();cleanupUpload=null}if(cameraCleanup){cameraCleanup();cameraCleanup=null}panel.replaceChildren();document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));if(tab!=="add")({catalog,scan,reviews,outfit,today,planner,history})[tab]();}
- async function refresh(){[state,health]=await Promise.all([api("/api/state"),api("/health")]);$("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Local mode";render()}
- $("#add").onclick=()=>{if(state){msg("");enroll()}};
- document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{if(!state){msg("The app is still loading. If this persists, refresh the page.");return}tab=b.dataset.tab;msg("");render()});
+function render(view){
+ if(cleanupUpload){cleanupUpload();cleanupUpload=null}
+ if(cameraCleanup){cameraCleanup();cameraCleanup=null}
+ panel.replaceChildren();
+ nav.forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));
+ if(tab==="add")return;
+ const draw=view||({catalog,scan,reviews,outfit,today,planner,history})[tab];draw();
+}
+async function loadState(){
+ const [next,mode]=await Promise.all([api("/api/state"),api("/health")]);
+ health=mode;setState(next);
+ $("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Local mode";
+}
+async function refresh(){await loadState();render()}
+$("#add").onclick=()=>{if(state&&tab!=="add"){msg("");enroll()}};
+nav.forEach(b=>b.onclick=()=>{
+ if(!state){msg("The app is still loading. If this persists, refresh the page.");return}
+ if(tab==="scan"&&b.dataset.tab==="scan")return;
+ msg("");return openTab(b.dataset.tab);
+});
+setInterval(checkCounts,15000);
  refresh().then(()=>{if(globalThis.location?.hash==="#removal-test")$("#removal-test")?.scrollIntoView()})
   .catch(e=>{msg("Unable to load the wardrobe: "+e.message);panel.replaceChildren(E("p","Check the Python server and reload this page."));$("#mode").textContent="Connection error"});
 })();
