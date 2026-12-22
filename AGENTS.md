@@ -69,6 +69,7 @@ node tests/frontend_camera.cjs
 
 ### Live CameraWebServer
 
+- Check that **Baseline locked** persists through small handheld shifts. Covering the lens must pause detection. Return to the last view or use **Retake baseline** to reframe without a provider request. Check independent garment and change scores at the default 85% and an explicit session setting.
 - Run `python -m unittest discover -s tests -p test_tracking.py -v` for the detector, provider mock and SQLite decisions. The frontend simulation covers Sol and Astra selection, consent, pairs, triplets and pending confirmations.
 - For an authorized physical trial, follow [the current workflow](docs/CONTEXT.md#live-comparison-workflow). Use **Scan → Tracking model → Start tracking**. Check that a fast action shows two frames, a captured movement adds a third and a returned view makes no request. The live sampler runs at up to 4 Hz. It does not use the firmware timer below.
 - Test an item taken out, the same item returned, similar garments and an empty hanger. Check **Wardrobe → Pending changes** for uncertain matches. Confirm or dismiss, then reload. Never infer wear. Test with the same framing and starting inventory for both models. Do not enable cloud calls during automated tests.

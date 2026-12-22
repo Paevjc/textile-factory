@@ -19,8 +19,8 @@ Open http://127.0.0.1:8000. In **Wardrobe**, load the five approved reference sh
 
 Use the existing CameraWebServer firmware on the classic ESP32-CAM/OV2640. Keep the app host and camera on a trusted LAN. Enroll one front photo per garment and optionally add a hanging/side reference from its Wardrobe card, then aim the camera at one rail or folded shelf.
 
-1. In **Scan**, enter the camera's private IPv4 address and choose **Connect & preview**. Select **Tracking model** and **Start tracking**. Accept the prompt and wait for the baseline to be ready.
-2. Take out a garment or put it back. After two steady seconds, the server sends **Baseline** and **Settled change**, plus **Movement** if available, one optional paired changed-region close-up, up to 20 eligible front references and at most three alternate views in one request. Continuous preview stays local.
+1. In **Scan**, enter the camera's private IPv4 address and choose **Connect & preview**. Choose a model and **Auto-update confidence**, then select **Start tracking**. Hold still for one second until **Baseline locked** appears. Use **Retake baseline** if you deliberately move the camera.
+2. Take out a garment or put it back. After two steady seconds, the server sends **Before** and **Settled change**, plus **Movement** if available, one optional paired changed-region close-up, up to 20 eligible front references and at most three alternate views in one request. Continuous preview stays local.
 3. Separate garment identity and change-evidence scores must both meet the threshold. A confident match marks one known garment unavailable when visibly taken out, or available when visibly back in storage. A gap, empty hanger or hidden fold alone cannot mark a garment out. Confirm or dismiss the latest uncertain match in **Scan**, or earlier ones in **Wardrobe → Pending changes**. Scan shows the model's visual reason and both scores. Inventory changes never record wear.
 4. To compare models, stop tracking, select **gpt-6.2-sol** or **gpt-6.3-astra** and start again. Switching applies only to that tracking session. Opening another tab in the app stops tracking. An already submitted request may finish.
 
@@ -29,7 +29,7 @@ Use the existing CameraWebServer firmware on the classic ESP32-CAM/OV2640. Keep 
 | TEXTILE_MODE | `cloud` enables provider calls; default offline |
 | OPENAI_API_KEY | Supply privately at runtime |
 | TEXTILE_MODEL | Defaults to `gpt-6.2-sol`. An override such as `gpt-6.3-astra` sets the server default and initial Scan selection. |
-| TEXTILE_TRACK_CONFIDENCE | Default 0.90; applies independently to identity and change scores for armed live tracking |
+| TEXTILE_TRACK_CONFIDENCE | Defaults to 0.85. Choose 80%, 85%, 90%, 95% or the configured value in Scan before starting. Both scores must reach the session cutoff. |
 | TEXTILE_TRACK_MAX_EVENTS_PER_HOUR | Default 12 rolling-hour attempts, persisted locally |
 | TEXTILE_CAMERA_LAN | Default 0; 1 exposes only paired event uploads to LAN |
 | TEXTILE_HOST | Default 127.0.0.1; do not expose the app publicly |
