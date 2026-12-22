@@ -20,6 +20,8 @@ Keep the two modes separate when recording results. The offline shortlist is a b
 
 For a shareable demo, the [five fictional front images](../static/fixtures/shirts/) are in Git. Start the offline app with a separate, empty `TEXTILE_DATA_DIR` and select **Scan → Synthetic demonstration → Load test shirts** to enroll them. The white pair tests whether a model can distinguish a sleeve print from a plain shirt. You can also download the PNGs and enroll each with **Add clothes**. The images are illustrations, not physical side-view evidence.
 
+The [five approved photographic crops](wardrobe-references/) are also available for manual enrollment with **Add clothes**. They are cropped front views with camera metadata removed. The synthetic loader does not enroll these photographs.
+
 1. Follow the [local setup](../AGENTS.md#local-testing). Enroll each garment using only its front photo. Use a steady side view of the rack, or a view of a folded stack. Start live preview and open the [Removal test](http://127.0.0.1:8000/#removal-test).
 2. Choose a scenario. Click **Capture Before**. Perform one action. If possible, click **Capture During** while the garment is visibly being lifted. Then click **Capture After**.
 3. Click **Predict removed garment** before selecting the actual outcome. Results use readable garment names. Hover, focus or tap a candidate to see its front photo. The actual-outcome picker also shows a reference photo for the selected garment. Choose the garment that was removed, or **No garment removed**, then click **Score trial**. Use **New trial** to keep the session tally while clearing the frames.
@@ -38,4 +40,4 @@ For a shareable demo, the [five fictional front images](../static/fixtures/shirt
 | Cloud model access | The provider's model lookup accepted the configured credential for `gpt-6.3-astra`, and the local service reported cloud mode with automatic inventory decisions disabled. No images were sent in the access check. |
 | Cloud recognition | Structured responses are covered by mock tests. No scored live cloud removal result has been recorded. Image-response compatibility, side-view accuracy, latency and cost still need a live trial. |
 
-For automatic motion tests, follow the [camera handover](../AGENTS.md#camera-testing-and-handover). Keep actual wardrobe images, data stores, credentials and camera addresses outside the repository. Record only aggregate results and anonymized failure cases.
+For automatic motion tests, follow the [camera handover](../AGENTS.md#camera-testing-and-handover). Apart from the five approved reference crops above, keep wardrobe images, data stores, credentials and camera addresses outside the repository. Record only aggregate results and anonymized failure cases.
