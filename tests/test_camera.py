@@ -129,6 +129,13 @@ class CameraApiTests(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         self.assertTrue(response.json()["connected"])
         self.assertNotIn(CAMERA_IP,json.dumps(response.json()))
+    def test_auto_connection(self):
+        response=self.client.post("/api/live-camera/connect",json={"ip":CAMERA_IP})
+        self.assertEqual(response.json()["area_id"],"auto")
+        snapshot=self.client.post("/api/live-camera/snapshot",json={"capture_id":str(uuid4())})
+        self.assertEqual(snapshot.status_code,200,snapshot.text)
+        self.assertEqual(len(self.wardrobe.state()["reviews"]),1)
+
     def test_connect_and_preview_do_not_persist_or_infer(self):
         self.connect()
         r=self.client.get("/api/live-camera/stream")

@@ -17,6 +17,14 @@ MAX_BYTES=6*1024*1024
 
 def uid(): return str(uuid4())
 def dump(x): return json.dumps(x,separators=(",",":"))
+
+def scene_hint(proposal):
+    box=proposal.get("bbox")
+    if not box: return ""
+    x,y=(box[0]+box[2])//2,(box[1]+box[3])//2
+    position=("upper","middle","lower")[y*3//1000]+" "+("left","centre","right")[x*3//1000]
+    kind=proposal.get("storage","unknown")
+    return position if kind=="unknown" else f"{kind} · {position}"
 def jpeg(raw):
     if not 0<len(raw)<=MAX_BYTES: raise ValueError("invalid image size")
     with Image.open(io.BytesIO(raw)) as im:
@@ -38,9 +46,10 @@ class Wardrobe:
     def state(self):
         with self.store.tx() as c:
             return {"areas":records(c.execute("SELECT * FROM areas ORDER BY name")),
-             "garments":records(c.execute("""SELECT g.*,i.art,i.swatch,
+             "garments":records(c.execute("""SELECT g.*,i.art,i.swatch,h.description AS scene_hint,
                  (SELECT count(*) FROM examples e WHERE e.garment_id=g.id AND e.kind='confirmed') AS learned
-                 FROM garments g LEFT JOIN illustrations i ON i.garment_id=g.id ORDER BY category,id""")),
+                 FROM garments g LEFT JOIN illustrations i ON i.garment_id=g.id
+                 LEFT JOIN scene_hints h ON h.garment_id=g.id AND h.observed_at=g.updated_at ORDER BY category,id""")),
              "reviews":[decoded(r,"proposal") for r in c.execute("""SELECT r.*,json_extract(c.frames,'$[#-1]') AS latest
                  FROM reviews r JOIN captures c ON c.id=r.capture_id WHERE r.status='pending'""")],
              "suggestions":[decoded(r,"ids","review_ids") for r in c.execute("SELECT * FROM suggestions WHERE confirmed=0 ORDER BY created_at DESC")],
@@ -112,7 +121,8 @@ class Wardrobe:
                 area=c.execute("SELECT * FROM areas WHERE id=?",(area_id,)).fetchone()
                 if not area: raise ValueError("unknown area")
                 if source=="camera" and not area["visible"]: raise ValueError("camera area not marked visible")
-                prior=c.execute("SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed' ORDER BY captured_at DESC LIMIT 1",(area_id,at)).fetchone()
+                prior=c.execute("""SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed'
+                    AND (?!='auto' OR source=?) ORDER BY captured_at DESC LIMIT 1""",(area_id,at,area_id,source)).fetchone()
                 areas=records(c.execute("SELECT * FROM areas"))
                 garments=records(c.execute("SELECT * FROM garments"))
                 if self.model:
@@ -191,6 +201,12 @@ class Wardrobe:
         i=uid(); c.execute("INSERT INTO reviews VALUES(?,?,?,?,?)",(i,capture_id,p.model_dump_json(),ref,"pending"))
         return i
 
+    def _remember_scene(self,c,g,at,proposal):
+        hint=scene_hint(proposal)
+        if hint:
+            c.execute("""INSERT OR REPLACE INTO scene_hints SELECT id,?,? FROM garments
+                         WHERE id=? AND updated_at=? AND area_id='auto'""",(at,hint,g,at))
+
     def _suggest(self,c,ids,at,kind,review_ids=()):
         i=uid()
         c.execute("INSERT INTO suggestions VALUES(?,?,?,?,?,?,0)",(i,now(),at,dump(list(dict.fromkeys(ids))),kind,dump(list(review_ids))))
@@ -213,15 +229,20 @@ class Wardrobe:
         removed=[]; unresolved=[]
         for p in proposals:
             ref=self._crop(paths,p)
+            if area=="auto" and (hint:=scene_hint(p.model_dump())):
+                p=p.model_copy(update={"reason":f"View: {hint}. {p.reason}"})
             clear=threshold is not None and p.confidence>=threshold and not stale and p.garment_id not in conflicts
             if p.garment_id and at<known[p.garment_id]["updated_at"]: clear=False
             dest=p.destination_area_id or area
             if dest!=area and c.execute("SELECT 1 FROM captures WHERE area_id=? AND captured_at>? AND status='processed'",(dest,at)).fetchone(): clear=False
             if p.action=="add" and clear and p.evidence=="distinct_new" and p.category and p.bbox and not p.candidates and not p.garment_id:
                 if not c.execute("SELECT 1 FROM garments WHERE ref=?",(ref,)).fetchone():
-                    self._new(c,p.category,p.color,p.pattern,dest,at,ref,cap); continue
+                    g=self._new(c,p.category,p.color,p.pattern,dest,at,ref,cap)
+                    self._remember_scene(c,g,at,p.model_dump())
+                    continue
             if p.action=="present" and clear and p.evidence=="visible_in_storage" and p.garment_id and p.bbox and not (set(p.candidates)-{p.garment_id}):
                 self._transition(c,p.garment_id,"present",dest,at,p.reason,cap)
+                self._remember_scene(c,p.garment_id,at,p.model_dump())
                 # Unambiguous later view resolves single-ID return/presence reviews only.
                 for r in c.execute("SELECT * FROM reviews WHERE status='pending'").fetchall():
                     old=json.loads(r["proposal"])
@@ -258,13 +279,15 @@ class Wardrobe:
                 if not category: raise ValueError("category required")
                 if c.execute("SELECT 1 FROM captures WHERE area_id=? AND captured_at>? AND status='processed'",(review["area_id"],at)).fetchone():
                     raise ValueError("older sighting: scan again before enrolling")
-                self._new(c,category,r.color or p["color"],r.pattern or p["pattern"],review["area_id"],at,review["ref"],review["capture_id"])
+                g=self._new(c,category,r.color or p["color"],r.pattern or p["pattern"],review["area_id"],at,review["ref"],review["capture_id"])
+                self._remember_scene(c,g,at,p)
             elif r.action in {"present","remove"}:
                 if not r.garment_id: raise ValueError("garment ID required")
                 if p["action"]=="count" and r.garment_id not in p["candidates"]:
                     raise ValueError("select a garment in this group")
                 # A confirmed group count does not identify all its members.
                 self._transition(c,r.garment_id,r.action,p.get("destination_area_id") or review["area_id"] if r.action=="present" else None,at,"user review",review["capture_id"])
+                if r.action=="present": self._remember_scene(c,r.garment_id,at,p)
                 if p["action"]=="count" and len(p["candidates"])>1:
                     p["candidates"].remove(r.garment_id)
                     if p["count"] is not None:

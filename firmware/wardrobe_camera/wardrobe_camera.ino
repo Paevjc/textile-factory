@@ -40,7 +40,7 @@ void setup() {
   if (!initCamera()) { Serial.println("Camera initialization failed"); while (true) delay(1000); }
   String ssid=readLine("Enter local Wi-Fi SSID:");
   String pass=readLine("Enter Wi-Fi password:");
-  endpoint=readLine("Enter backend camera endpoint (http://LAN_IP:8000/api/camera/rail):");
+  endpoint=readLine("Enter backend camera endpoint (http://LAN_IP:8000/api/camera):");
   WiFi.persistent(false); WiFi.mode(WIFI_STA); WiFi.begin(ssid.c_str(),pass.c_str());
   pass=""; ssid="";
   WiFi.setAutoReconnect(true);

@@ -7,7 +7,7 @@ function newUuid(){const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]
  const slots=[["Layers",new Set(["jacket"])],["Tops",new Set(["shirt","t-shirt","polo","sweater"])],["Bottoms",new Set(["trousers","jeans","shorts"])]];
  const look=[undefined,undefined,undefined];
  let cleanupUpload;
-let cameraCleanup=null,cameraAddress="",cameraArea="rail";
+let cameraCleanup=null,cameraAddress="";
 const tops=new Set(["shirt","t-shirt","polo","sweater"]),bottoms=new Set(["trousers","jeans","shorts"]);
 const msg=(text,ok=false)=>{const n=$("#message");n.textContent=text;n.className=ok?"success":""};
 async function api(url,data,method="POST"){
@@ -21,24 +21,52 @@ function label(text,node){let l=E("label",text);l.append(node);return l}
 function input(type,value=""){let n=E("input");n.type=type;n.value=value;return n}
 const garments=()=>state.garments, garment=id=>garments().find(g=>g.id===id), name=g=>g?g.color+" "+g.category+" ("+g.id.slice(0,6)+")":"Unknown";
 const byArea=id=>state.areas.find(a=>a.id===id)?.name||"Unknown area";
-const areaSelect=()=>select(state.areas.map(a=>[a.id,a.name]),"rail");
 const idSelect=arr=>arr.map(g=>[g.id,name(g)]);
  function photo(g,real=false){const a=E("article");if(g?.ref){const im=E("img");im.src="/"+(real?g.ref:g.art||g.ref);im.alt=name(g);im.loading="lazy";a.append(im)}a.append(E("h3",name(g)),E("p",g?.availability||"",g?.availability==="available"?"ok":"warn"));if(g?.learned)a.append(E("small",`${g.learned} confirmed views`));return a}
 function preview(ids){const grid=E("div","","preview");ids.filter(Boolean).forEach(id=>grid.append(photo(garment(id))));return grid}
 const localDate=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
 function catalog(){panel.append(E("h2","Wardrobe catalog"));const grid=E("div","","grid");
- garments().forEach(g=>{const a=photo(g);a.append(E("p","Last confirmed area: "+byArea(g.last_area_id),"muted"),E("p","Last seen: "+(g.last_seen?new Date(g.last_seen).toLocaleString():"Unknown"),"muted"));const s=areaSelect();a.append(s,button("Put away",()=>api("/api/garments/"+g.id+"/put-away",{area_id:s.value})));grid.append(a)});panel.append(grid);if(!garments().length)panel.append(E("p","Scan a garment or load the synthetic demo to start."));
- const title=input("text"),kind=select([["rail","Rail"],["shelf","Shelf"],["drawer","Drawer"],["other","Other"]],"shelf"),visible=input("checkbox");panel.append(E("h3","Add storage area"));const row=E("div","","row");row.append(label("Name",title),label("Type",kind),label("Camera visible",visible),button("Add",()=>api("/api/areas",{name:title.value,kind:kind.value,visible:visible.checked})));panel.append(row)}
+ garments().forEach(g=>{
+  const a=photo(g);
+  if(g.scene_hint)a.append(E("p","Last scan: "+g.scene_hint,"muted"));
+  a.append(E("p","Last seen: "+(g.last_seen?new Date(g.last_seen).toLocaleString():"Unknown"),"muted"));
+  if(g.availability!=="available")a.append(button("Put away",()=>api("/api/garments/"+g.id+"/put-away",{})));
+  grid.append(a)
+ });
+ panel.append(grid);if(!garments().length)panel.append(E("p","Choose + Add clothes to start."))
+}
+// Motion hints are ephemeral: no snapshot, inventory event or network request.
+function motionTracker(image,output){
+ const canvas=E("canvas");canvas.width=60;canvas.height=45;
+ const ctx=canvas.getContext?.("2d",{willReadFrequently:true});
+ let prior;
+ return reset=>{
+  if(reset){prior=null;output.textContent="";return}
+  if(!ctx||!image.naturalWidth)return;
+  ctx.drawImage(image,0,0,60,45);
+  const frame=ctx.getImageData(0,0,60,45).data;
+  if(prior){
+   const cells=Array(9).fill(0);
+   for(let i=0;i<frame.length;i+=4){
+    const change=Math.abs(frame[i]-prior[i])+Math.abs(frame[i+1]-prior[i+1])+Math.abs(frame[i+2]-prior[i+2]);
+    if(change>105)cells[Math.floor(i/3600)*3+Math.floor((i/4%60)/20)]++
+   }
+   const max=Math.max(...cells),index=cells.indexOf(max);
+   output.textContent=cells.reduce((a,b)=>a+b)>1400?"View changed · adapting to the new scene":
+    max<25?"View steady":"Change near "+["upper","middle","lower"][Math.floor(index/3)]+" "+["left","centre","right"][index%3]
+  }
+  prior=frame
+ }
+}
 function cameraPanel(){
  const section=E("article","","camera-panel");
- section.append(E("h2","Live wardrobe camera"),E("p","Connect to the XIAO CameraWebServer on your local Wi-Fi. Preview stays local; only Capture & process creates an inventory observation.","muted"));
+ section.append(E("h2","Live wardrobe camera"),E("p","Point the ESP32 camera at your wardrobe. Preview tracks changes locally. Use Capture & process to check the clothes in view.","muted"));
  const address=input("text",cameraAddress);address.placeholder="192.168.x.x";address.autocomplete="off";address.setAttribute("aria-label","Camera IPv4 address");
- const visibleAreas=state.areas.filter(a=>a.visible),area=select(visibleAreas.map(a=>[a.id,a.name]),cameraArea);
- if(!area.value&&visibleAreas.length)area.value=visibleAreas[0].id;
  const controls=E("div","","row"),actions=E("div","","row"),status=E("p","Checking camera…","muted"),viewport=E("div","","camera-viewport");
  status.setAttribute("role","status");status.setAttribute("aria-live","polite");
  const placeholder=E("p","Connect your camera to start the live preview.","camera-placeholder"),image=E("img");
  image.alt="Live wardrobe camera feed";image.hidden=true;viewport.append(placeholder,image);
+ const motion=E("p","","muted"),track=motionTracker(image,motion);
  let mounted=true,busy=false,previewing=false,requestId=null,info=null,previewStarted=0,polling=false;
  function localButton(text,fn,cls=""){const b=E("button",text,cls);b.type="button";b.onclick=async()=>{
    if(busy||!mounted)return;busy=true;syncButtons();msg("");
@@ -46,13 +74,13 @@ function cameraPanel(){
    catch(err){if(mounted)msg(err.message)}
    finally{busy=false;if(mounted)syncButtons()}
  };return b}
- function stopImage(){previewing=false;image.removeAttribute("src");image.hidden=true;placeholder.hidden=false}
+ function stopImage(){previewing=false;track(true);image.removeAttribute("src");image.hidden=true;placeholder.hidden=false}
  function startImage(){if(!mounted)return;previewing=true;previewStarted=Date.now();placeholder.hidden=true;image.hidden=false;image.src="/api/live-camera/stream?t="+Date.now()}
  image.onerror=()=>{if(mounted&&previewing){stopImage();status.textContent="Preview failed. Check the camera IP, port 81 and other viewers.";status.className="warn";msg("Preview failed. Check the camera IP, port 81 and other viewers.")}};
  const connect=localButton("Connect & preview",async()=>{
-   cameraAddress=address.value.trim();cameraArea=area.value;requestId=null;
-   if(!cameraAddress||!cameraArea)throw Error("Enter the camera IPv4 address and select a visible area.");
-   stopImage();info=await api("/api/live-camera/connect",{ip:cameraAddress,area_id:cameraArea});
+   cameraAddress=address.value.trim();requestId=null;
+   if(!cameraAddress)throw Error("Enter the camera IPv4 address.");
+   stopImage();info=await api("/api/live-camera/connect",{ip:cameraAddress});
    startImage();msg("Camera connected. Waiting for live frames.",true)
  },"primary");
  const start=localButton("Start preview",async()=>{startImage()});
@@ -69,12 +97,12 @@ function cameraPanel(){
  const review=localButton("Open review",async()=>{tab="reviews";await refresh()});
  function syncButtons(){
    const isConnected=Boolean(info?.connected),streaming=Boolean(info?.streaming);
-   connect.disabled=busy||previewing||streaming||!visibleAreas.length;
+   connect.disabled=busy||previewing||streaming;
    start.disabled=busy||!isConnected||previewing||streaming;
    stop.disabled=busy||(!previewing&&!streaming);
    disconnect.disabled=busy||!isConnected;
    capture.disabled=busy||!isConnected||(streaming&&!info.frame_ready)||(previewing&&!info?.frame_ready);
-   address.disabled=busy||previewing||streaming;area.disabled=address.disabled;
+   address.disabled=busy||previewing||streaming;
  }
  async function poll(){
    if(!mounted||polling)return;
@@ -85,22 +113,22 @@ function cameraPanel(){
        status.textContent=info.error||(!info.connected?"Disconnected":info.streaming?(info.frame_ready?"Live · "+byArea(info.area_id)+" · last frame "+new Date(info.last_frame_at).toLocaleTimeString():"Waiting for a fresh frame…"):"Camera connected · preview stopped · "+byArea(info.area_id));
        status.className=info.error?"warn":info.frame_ready?"ok":"muted";
      }
-     syncButtons();
+   syncButtons();
+   if(previewing&&info.frame_ready)track(false);
    }catch(err){if(mounted){status.textContent="Camera status unavailable: "+err.message;status.className="warn"}}
    finally{polling=false}
  }
- controls.append(label("Camera IPv4",address),label("Camera-visible area",area),connect);
+ controls.append(label("Camera IPv4",address),connect);
  actions.append(start,stop,capture,disconnect,review);
- section.append(controls,status,viewport,actions,E("p",health.mode==="cloud"?"Cloud mode: each Capture & process click sends a single image for analysis. No continuous cloud processing.":"Offline mode: captures are kept for manual review; no cloud requests.","muted"));
- if(!visibleAreas.length)section.append(E("p","Add a camera-visible storage area in Wardrobe before connecting.","warn"));
+ section.append(controls,status,viewport,motion,actions,E("p",health.mode==="cloud"?"Cloud vision checks hanging and folded items per snapshot using prior scans and references.":"Local mode: motion and colour hints only. No cloud requests.","muted"));
  panel.append(section);syncButtons();poll();
  const timer=setInterval(poll,1500);
  cameraCleanup=()=>{mounted=false;clearInterval(timer);stopImage()};
 }
  function scan(){cameraPanel();panel.append(E("h2","Scan a storage area"),E("p",health.mode==="cloud"?"Selected photos and confirmed examples will be sent to the cloud vision model.":"Local colour matching suggests possibilities for review. Keep the camera still and compare before and after views."));
- const area=areaSelect(),files=input("file");files.accept="image/jpeg,image/png,image/webp";files.multiple=true;const source=select([["phone","Phone scan"],["setup","Setup photos"]],"phone");const row=E("div","","row");
- let capture=null;files.onchange=()=>capture=null;area.onchange=source.onchange=()=>capture=null;
- row.append(label("Area",area),label("Source",source),label("1–4 ordered photos",files),button("Process photos",async()=>{if(!files.files.length)throw Error("Choose photos");if(!capture)capture={id:newUuid(),at:new Date().toISOString()};const f=new FormData();f.append("capture_id",capture.id);f.append("captured_at",capture.at);f.append("area_id",area.value);f.append("source",source.value);for(const file of files.files)f.append("files",file);await api("/api/captures",f);capture=null;tab="reviews"},"primary"));panel.append(row);
+ const files=input("file");files.accept="image/jpeg,image/png,image/webp";files.multiple=true;const row=E("div","","row");
+ let capture=null;files.onchange=()=>capture=null;
+ row.append(label("1–4 ordered photos",files),button("Process photos",async()=>{if(!files.files.length)throw Error("Choose photos");if(!capture)capture={id:newUuid(),at:new Date().toISOString()};const f=new FormData();f.append("capture_id",capture.id);f.append("captured_at",capture.at);f.append("source","phone");for(const file of files.files)f.append("files",file);await api("/api/captures",f);capture=null;tab="reviews"},"primary"));panel.append(row);
  if(health.mode==="offline"){panel.append(E("h3","Synthetic demonstration"),E("p","Scripted events for testing the workflow, not AI predictions.","muted"));const d=E("div","","row");for(const step of ["setup","rescan","remove","empty-hanger","return","ambiguous"])d.append(button(step,()=>api("/api/demo/"+step,{})));panel.append(d)}}
 function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.reviews.length)panel.append(E("p","No unresolved sightings."));
  for(const r of state.reviews){const p=r.proposal,a=E("article");if(r.ref){let im=E("img");im.src="/"+r.ref;im.style.maxWidth="180px";im.alt="Sighting";a.append(im)}
@@ -128,7 +156,7 @@ function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.review
  }
  function enroll(initial="shirt"){
   tab="add";render();
-  const form=E("div","","enroll"),fields=E("div"),photo=input("file"),area=areaSelect(),colour=input("text");
+  const form=E("div","","enroll"),fields=E("div"),photo=input("file"),colour=input("text");
   photo.accept="image/jpeg,image/png,image/webp";
   colour.placeholder="Optional colour name";colour.maxLength=50;
   const category=select([...slots.flatMap(([,types])=>[...types]),"other"].map(x=>[x,x]),initial);
@@ -139,7 +167,7 @@ function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.review
   cleanupUpload=()=>{version++;if(url)URL.revokeObjectURL(url)};
   function data(){
    const f=new FormData();f.append("photo",photo.files[0]);f.append("tolerance",tolerance.value);
-   f.append("category",category.value);f.append("area_id",area.value);f.append("color",colour.value);return f
+   f.append("category",category.value);f.append("color",colour.value);return f
   }
   async function draw(){
    const ticket=++version;save.disabled=true;art.hidden=true;
@@ -170,7 +198,7 @@ function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.review
   tolerance.oninput=()=>{version++;save.disabled=true};
   fields.append(E("h2","Add clothes"),E("p","Lay one garment flat on a contrasting plain background. Leave space around all edges. No side photo needed."),
    label("Front photo",photo),label("Background removal · 0 keeps the whole frame",tolerance),
-   label("Type",category),label("Colour",colour),label("Where will you store it?",area),
+   label("Type",category),label("Colour",colour),
    E("p","The illustration is for display. A resized front photo stays on this device for matching. Cloud scans also share references when enabled.","muted"),
    save,action("Cancel",()=>{tab="outfit";render()}));
   form.append(stage,fields);panel.append(form)

@@ -48,10 +48,12 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert.equal(panel.children[0].textContent,"Wardrobe catalog");
  nav[1].onclick();await flush();
  assert(byText(panel,"Live wardrobe camera"));
- const address=byLabel(panel,"Camera IPv4"),area=byLabel(panel,"Camera-visible area");
- address.value="192.168.0.200";area.value="rail";
- assert.equal(area.children.filter(x=>x.value==="drawer").length,0);
- await byText(panel,"Connect & preview").onclick();
+  const address=byLabel(panel,"Camera IPv4");
+  address.value="192.168.0.200";
+  assert(!byText(panel,"Camera-visible area"));
+  assert(!byText(panel,"Area"));
+  await byText(panel,"Connect & preview").onclick();
+  assert.deepEqual(JSON.parse(requests.find(r=>r.url==="/api/live-camera/connect").body),{ip:address.value});
  const camera=panel.children[0],viewport=camera.children.find(n=>n.className==="camera-viewport"),image=viewport.children.find(n=>n.tag==="img");
  assert(image.src.startsWith("/api/live-camera/stream?"));
  live.streaming=true;live.frame_ready=true;live.last_frame_at=new Date().toISOString();
