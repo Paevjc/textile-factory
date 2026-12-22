@@ -17,13 +17,18 @@ Open http://127.0.0.1:8000. In **Wardrobe**, load the five approved reference sh
 
 ## Cloud vision (primary architecture)
 
-Use the existing CameraWebServer firmware on the classic ESP32-CAM/OV2640. With the app host and camera on a trusted LAN, enter the camera's private IPv4 under Scan, connect and preview. Start removal tracking and confirm consent. The server waits for a distinct movement view and a settled scene (2 s), then submits Before/During/After and only available reference shirts; a supported confident single-ID removal makes that garment unavailable. Indeterminate evidence leaves inventory unchanged. Return or correct an item using the Wardrobe button. Stopping tracking does not cancel an already submitted inference.
+Use the existing CameraWebServer firmware on the classic ESP32-CAM/OV2640. Keep the app host and camera on a trusted LAN. Enroll one front photo per garment, then aim the camera at one rail or folded shelf.
+
+1. In **Scan**, enter the camera's private IPv4 address and choose **Connect & preview**. Select **Tracking model** and **Start tracking**. Accept the prompt and wait for the baseline to be ready.
+2. Take out a garment or put it back. After two steady seconds, the server sends **Baseline** and **Settled change**, plus **Movement** if available, and up to 20 eligible reference photos in one request. Continuous preview stays local.
+3. A confident match marks one known garment unavailable when visibly taken out, or available when visibly back in storage. A gap, empty hanger or hidden fold alone cannot mark a garment out. **Wardrobe → Pending changes** lets you confirm or dismiss uncertain matches. Inventory changes never record wear.
+4. To compare models, stop tracking, select **gpt-6.2-sol** or **gpt-6.3-astra** and start again. Switching applies only to that tracking session. Opening another tab in the app stops tracking. An already submitted request may finish.
 
 | Variable | Value / behavior |
 |---|---|
 | TEXTILE_MODE | `cloud` enables provider calls; default offline |
 | OPENAI_API_KEY | Supply privately at runtime |
-| TEXTILE_MODEL | Default `gpt-6.1-terra`; override with e.g. `gpt-6-luna` |
+| TEXTILE_MODEL | Defaults to `gpt-6.2-sol`. An override such as `gpt-6.3-astra` sets the server default and initial Scan selection. |
 | TEXTILE_TRACK_CONFIDENCE | Default 0.90; applies only to explicitly armed live tracking |
 | TEXTILE_TRACK_MAX_EVENTS_PER_HOUR | Default 12 rolling-hour attempts, persisted locally |
 | TEXTILE_CAMERA_LAN | Default 0; 1 exposes only paired event uploads to LAN |
@@ -31,7 +36,7 @@ Use the existing CameraWebServer firmware on the classic ESP32-CAM/OV2640. With 
 | TEXTILE_PORT | Default 8000 |
 | TEXTILE_DATA_DIR | Default `data`; use ignored `artifacts/` for separate test runs |
 
-See [CONTEXT.md](docs/CONTEXT.md) for full runtime setup, cost comparison, test status and limitations. Cloud tracking uses a fixed endpoint, `store:false`, reduced images and one bounded request per qualifying event. A cheaper model is not guaranteed to match Astra accuracy. The app has no general sign-in or TLS; never expose the camera or backend publicly. Do not commit credentials or local runtime data.
+See [CONTEXT.md](docs/CONTEXT.md) for runtime setup, test instructions and limitations. Cloud tracking uses a fixed endpoint, `store:false`, reduced images and one bounded request per qualifying event. The app has no general sign-in or TLS. Never expose the camera or backend publicly. Keep credentials and local runtime data out of Git.
 
 The earlier explicit snapshot, manual review, outfit planning and paired ESP32 push APIs remain for backwards compatibility. The separate automatic motion firmware is documented in [firmware/README.md](firmware/README.md); the live feed workflow does not require flashing it. See [historical architecture](docs/ARCHITECTURE.md) and [verification](docs/VERIFICATION.md).
 

@@ -1,6 +1,6 @@
 # Engineering instructions
 - Maintain standalone project boundaries; never add personal details, real images, credentials, inventory databases or external project dependencies.
-- Product priority: three-tab Outfit Builder, Wardrobe availability, Scan live removal tracking with configurable Terra/Luna/Astra vision. Retain offline demo/manual mode for tests; no WAN calls during tests.
+- Keep Outfit Builder, Wardrobe and Scan. Live tracking compares a baseline and settled change with Sol or Astra. Keep offline and manual modes available. Run tests without WAN calls.
 - Treat model results as untrusted; preserve chronology and keep wear, availability, location and calendar semantics separate. Never infer removal from absence alone.
 - Default to localhost, no telemetry; enable cloud only explicitly at runtime. Test via synthetic fixtures and mock transport.
 - Run the [offline checks](#offline-checks) before pushing. Document untested integrations and distinguish scripted fixtures from real detection.
@@ -8,14 +8,14 @@
 
 ## Local testing
 
-Use `main` for the app, automatic camera firmware and tests. The local demo needs Git and Python 3.12. It works without a camera or API key. Node.js is only needed for the JavaScript checks.
+Use `codex/wardrobe-camera-plan` to test the new baseline comparison until it lands on `main`. The local demo needs Git and Python 3.12. It works without a camera or API key. Node.js is only needed for the JavaScript checks.
 
 ### Get the code
 
 For a new checkout, run these commands in PowerShell.
 
 ```powershell
-git clone https://github.com/Paevjc/textile-factory.git
+git clone --branch codex/wardrobe-camera-plan https://github.com/Paevjc/textile-factory.git
 Set-Location textile-factory
 ```
 
@@ -23,8 +23,8 @@ For an existing checkout, first check `git status`. Preserve any work in progres
 
 ```powershell
 git fetch origin
-git switch main
-git pull --ff-only origin main
+git switch codex/wardrobe-camera-plan
+git pull --ff-only origin codex/wardrobe-camera-plan
 ```
 
 ### Install and run
@@ -66,6 +66,14 @@ node tests/frontend_camera.cjs
 ```
 
 ## Camera testing and handover
+
+### Live CameraWebServer
+
+- Run `python -m unittest discover -s tests -p test_tracking.py -v` for the detector, provider mock and SQLite decisions. The frontend simulation covers Sol and Astra selection, consent, pairs, triplets and pending confirmations.
+- For an authorized physical trial, follow [the current workflow](docs/CONTEXT.md#live-comparison-workflow). Use **Scan → Tracking model → Start tracking**. Check that a fast action shows two frames, a captured movement adds a third and a returned view makes no request. The live sampler runs at up to 4 Hz. It does not use the firmware timer below.
+- Test an item taken out, the same item returned, similar garments and an empty hanger. Check **Wardrobe → Pending changes** for uncertain matches. Confirm or dismiss, then reload. Never infer wear. Test with the same framing and starting inventory for both models. Do not enable cloud calls during automated tests.
+
+### Separate motion firmware
 
 - Read [capture behavior](docs/CAMERA_CAPTURE_PLAN.md), [board setup](firmware/README.md) and [bench results](docs/VERIFICATION.md). The verified compile target for `firmware/esp32cam_motion` is `esp32:esp32:esp32cam` with Arduino-ESP32 3.3.13 and PSRAM.
 - The bench board is a **classic ESP32-CAM**, OV2640, AI Thinker pin map, USB serial carrier. The RAM diagnostic decoded two fresh 160 × 120 JPEGs. The original program and stored photos remain on the board. Get the owner's go-ahead and preserve existing contents privately before writing flash. Do not open, copy into this repo or upload existing photos. The XIAO sketch targets a different board.

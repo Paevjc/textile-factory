@@ -69,3 +69,12 @@ The separate CameraWebServer live preview and one stationary browser control hav
 
 - User reports the initial baseline cannot stabilize when holding the camera by hand. Added bounded translation matching (±4 px on 80 × 60 analysis thumbnails), separate 5% baseline/settling/start tolerance and 2.5% triplet evidence threshold, and on-screen raw vs corrected change metrics. Before view is preserved under brief broad movement; incomparable settled views still fail closed. The service checks the same registered evidence before paid inference.
 - Synthetic regression: periodic source translations establish a baseline with no event; translated removal emits one valid triplet; reframe-only and pure translation sequences are rejected. Full 60 Python tests and frontend simulation pass. No new dependencies, images, camera records, or model calls. Real handheld camera testing is pending; rotations/zoom/perspective shifts remain unsupported and a fixed mount remains preferable.
+
+## Baseline and settled change comparison
+
+The isolated `d1efec1` snapshot passed 70 Python tests, Python compilation, JavaScript syntax, the simulated frontend workflow and five host motion detector tests. The existing reference import test reads the approved local crops. Detection tests use synthetic scenes and mocked provider responses.
+
+- Synthetic camera sequences covered fast two-frame changes, a distinct optional movement view, a small persistent change below 5%, shake, lighting, brief browsing, obstruction, frame gaps and a second change during a slow request. Disarming dropped an unsent event.
+- A local HTTP check with synthetic frames and mock model transport exercised a Sol session that deferred a removal, manual confirmation, and an Astra session that returned the item. Two requests were recorded. Wear history remained empty.
+- Headless Edge with intercepted requests checked consent, switching models, image labels, a pending return and confirmation. Scan and Wardrobe fit 375 px mobile and 1120 px desktop viewports.
+- The physical camera and live providers were not used for these checks. They establish workflow behavior only. Use the [physical test plan](CONTEXT.md#physical-verification-still-needed) to measure actual misses, incorrect changes, latency and confirmation frequency.
