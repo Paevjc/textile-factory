@@ -65,6 +65,8 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  await arm.onclick();assert(question.includes("gpt-6.1-terra"));
  assert(!requests.some(r=>r.url==="/api/live-camera/tracking/start"));
  consent=true;await arm.onclick();assert(tracking.enabled);assert(image.src);
+ tracking.motion={baseline_ready:true,raw_change_percent:13.2,change_percent:1.1,shift_x:2,shift_y:1,stable_seconds:1.3,movement_seconds:0};
+ await timers.get(1000)();assert(byText(panel,"Baseline: Ready · Image change: 13.2% raw / 1.1% after shake correction · Stable: 1.3 s · Motion: 0 s"));
  assert(!requests.some(r=>r.url==="/api/live-camera/snapshot"));
  Object.assign(tracking,{event_id:"test-event",frame_count:3,processing:true,result:null});
  await timers.get(1000)();assert(byText(panel,"Before")&&byText(panel,"During")&&byText(panel,"After"));

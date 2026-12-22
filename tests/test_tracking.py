@@ -11,13 +11,13 @@ from uuid import uuid4
 
 import httpx
 from fastapi.testclient import TestClient
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageChops
 from textile.api import create_app
 from textile.camera import Frame
 from textile.models import Astra, MODEL
 from textile.schemas import RemovalDecision, now
 from textile.service import Wardrobe
-from textile.tracking import SequenceDetector, LiveTracker, valid_sequence
+from textile.tracking import SequenceDetector, LiveTracker, compare, thumbnail, valid_sequence
 
 
 def scene(position):
@@ -33,6 +33,13 @@ BEFORE,DURING,AFTER=scene(30),scene(140),scene(None)
 
 def frame(raw,t):
     return Frame(raw,now(),t)
+
+
+def shifted(raw,dx,dy):
+    """Synthetic translations in 320x240 source pixels, not actual wardrobe imagery."""
+    with Image.open(io.BytesIO(raw)) as original:
+        image=ImageChops.offset(original,dx,dy)
+        stream=io.BytesIO();image.save(stream,"JPEG");return stream.getvalue()
 
 
 class DetectorTests(unittest.TestCase):
@@ -51,6 +58,40 @@ class DetectorTests(unittest.TestCase):
         events=[v for raw,t in samples if (v:=d.sample(frame(raw,t)))]
         self.assertEqual(len(events),1)
         self.assertEqual([f.image for f in events[0]],[BEFORE,DURING,AFTER])
+
+    def test_handshake_baseline_and_no_false_events(self):
+        d=SequenceDetector()
+        offsets=[(0,0),(8,4),(-8,-4),(4,-8),(-4,8)]
+        for i in range(60):
+            dx,dy=offsets[i%len(offsets)]
+            self.assertIsNone(d.sample(frame(shifted(BEFORE,dx,dy),i*.25)))
+            if i==5:
+                self.assertTrue(d.metrics["baseline_ready"])
+        self.assertTrue(d.metrics["baseline_ready"])
+        # Camera movement alone must also fail the service-level evidence gate.
+        self.assertFalse(valid_sequence([shifted(BEFORE,0,0),shifted(BEFORE,8,4),shifted(BEFORE,-8,-4)]))
+        pair=compare(thumbnail(BEFORE),thumbnail(shifted(BEFORE,8,4)))
+        self.assertLess(pair.changed,pair.raw_changed)
+        self.assertEqual((pair.dx,pair.dy),(2,1))
+
+    def test_removal_with_camera_jitter(self):
+        d=SequenceDetector()
+        samples=[(BEFORE,0,0,0),(BEFORE,4,4,.5),(BEFORE,-4,4,1),
+                 (DURING,8,0,1.25),(AFTER,-4,0,1.5),
+                 (AFTER,4,0,2),(AFTER,-4,-4,3.5),(AFTER,4,4,4)]
+        events=[]
+        for raw,dx,dy,t in samples:
+            result=d.sample(frame(shifted(raw,dx,dy),t))
+            if result: events.append(result)
+        self.assertEqual(len(events),1)
+        self.assertTrue(valid_sequence([f.image for f in events[0]]))
+
+    def test_reframe_alone_does_not_trigger(self):
+        d=SequenceDetector()
+        for raw,t in [(BEFORE,0),(BEFORE,1),(shifted(BEFORE,40,20),1.25),
+                      (shifted(BEFORE,40,20),2),(shifted(BEFORE,40,20),4),
+                      (shifted(BEFORE,40,20),5)]:
+            self.assertIsNone(d.sample(frame(raw,t)))
 
     def test_missing_middle_does_not_trigger(self):
         d=SequenceDetector()
@@ -85,6 +126,7 @@ class TrackingTests(unittest.TestCase):
 
     def test_invalid_evidence_never_charges(self):
         self.assertEqual(self.capture(frames=[BEFORE,BEFORE,AFTER])["status"],"unchanged")
+        self.assertEqual(self.capture(frames=[BEFORE,shifted(BEFORE,8,4),shifted(BEFORE,-8,-4)])["status"],"unchanged")
         self.model.detect_removal.assert_not_called()
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 

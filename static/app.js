@@ -53,6 +53,7 @@ function cameraPanel(){
  image.alt="Live wardrobe camera feed";image.hidden=true;viewport.append(placeholder,image);
  const tracking=E("p","Tracking stopped","muted"),eventResult=E("div","","tracking-result"),frames=E("div","","preview tracking-frames");
  tracking.setAttribute("role","status");
+ const metrics=E("p","","muted");
  let mounted=true,busy=false,previewing=false,info=null,trackInfo=null,polling=false,eventId=null,lastResult=null;
  function localButton(text,fn,cls=""){const b=E("button",text,cls);b.type="button";b.onclick=async()=>{
    if(busy||!mounted)return;busy=true;syncButtons();msg("");
@@ -92,6 +93,10 @@ function cameraPanel(){
      status.textContent=info.error||(!info.connected?"Disconnected":info.streaming?(info.frame_ready?"Live · last frame "+new Date(info.last_frame_at).toLocaleTimeString():"Waiting for a fresh frame…"):"Camera connected · preview stopped");
      status.className=info.error?"warn":info.frame_ready?"ok":"muted";
      tracking.textContent=track.message;tracking.className=track.enabled?"ok":"muted";
+     const motion=track.motion;
+     metrics.textContent=track.enabled&&motion&&motion.change_percent!=null&&!track.processing?
+       "Baseline: "+(motion.baseline_ready?"Ready":"Acquiring")+" · Image change: "+motion.raw_change_percent+"% raw / "+motion.change_percent+"% after shake correction · Stable: "+motion.stable_seconds+" s · Motion: "+motion.movement_seconds+" s":"";
+
      if(track.event_id&&track.event_id!==eventId){
        eventId=track.event_id;lastResult=null;eventResult.replaceChildren();frames.replaceChildren();
        ["Before","During","After"].slice(0,track.frame_count).forEach((title,i)=>{
@@ -116,7 +121,7 @@ function cameraPanel(){
  const trackingControls=E("div","","row");trackingControls.append(arm,disarm);
  section.append(controls,status,viewport,actions,E("h2","Automatic removal tracking"),
    E("p",health.mode==="cloud"?"Model: "+health.model+" · Up to "+health.track_limit+" analysis events per hour. Only settled changes with a distinct movement frame are analyzed.":"Preview works offline. Enable cloud mode to identify removals.","muted"),
-   trackingControls,tracking,frames,eventResult);
+   trackingControls,tracking,metrics,frames,eventResult);
  panel.append(section);syncButtons();poll();
  const timer=setInterval(poll,1000);
  return ()=>{mounted=false;clearInterval(timer);stopImage();api("/api/live-camera/tracking/stop",{}).catch(()=>{})};
