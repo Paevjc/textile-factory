@@ -19,7 +19,7 @@ from textile.camera import Frame
 from textile.models import Astra, MODEL
 from textile.schemas import TrackingDecision, now
 from textile.service import Wardrobe
-from textile.tracking import SequenceDetector, LiveTracker, compare, thumbnail, valid_sequence
+from textile.tracking import SequenceDetector, LiveTracker, compare, thumbnail, valid_sequence, focus_views
 
 
 def scene(position):
@@ -111,6 +111,16 @@ class DetectorTests(unittest.TestCase):
         self.assertTrue(valid_sequence([BEFORE,AFTER]))
         self.assertFalse(valid_sequence([BEFORE,BEFORE]))
 
+    def test_focus_is_local_aligned_and_not_a_removal_decision(self):
+        before,after=focus_views(BEFORE,shifted(AFTER,8,4))
+        self.assertEqual(before.size,after.size)
+        self.assertLess(before.width,200)
+        self.assertLess(before.height,240)
+        # The changed patch contains the bright garment before and not after.
+        self.assertGreater(before.getpixel((before.width//2,before.height//2))[0],180)
+        self.assertLess(after.getpixel((after.width//2,after.height//2))[0],160)
+        self.assertIsNone(focus_views(BEFORE,shifted(BEFORE,8,4)))
+
     def test_small_persistent_deviation_and_transient_browsing(self):
         # A small folded item may occupy less than the previous 5% trigger area.
         with Image.open(io.BytesIO(AFTER)) as image:
@@ -142,7 +152,7 @@ class TrackingTests(unittest.TestCase):
         self.w=Wardrobe(self.tmp.name,self.model)
         self.g=self.w.enroll(BEFORE,"shirt","White","auto",0)
         self.model.compare_wardrobe.return_value=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",
-            garment_id=self.g,confidence=.99,reason="Observed movement")
+            garment_id=self.g,identity_confidence=.99,change_confidence=.99,reason="Observed movement")
 
     def capture(self,id=None,at=None,frames=None):
         return self.w.track_change(id or str(uuid4()),"auto",at or now(),frames or [BEFORE,DURING,AFTER])
@@ -198,7 +208,7 @@ class TrackingTests(unittest.TestCase):
         with self.assertRaises(ValueError): w.resolve_tracking(event,"remove",self.g)
         self.assertFalse(w.state()["tracking_reviews"])
         self.model.compare_wardrobe.return_value=TrackingDecision(same_view=True,action="return",
-            evidence="stored_in_final",garment_id=self.g,confidence=.65,reason="Similar shirts")
+            evidence="stored_in_final",garment_id=self.g,identity_confidence=.65,change_confidence=.65,reason="Similar shirts")
         event=str(uuid4())
         self.assertEqual(self.capture(event,frames=[AFTER,BEFORE])["status"],"review")
         self.assertEqual(w.state()["garments"][0]["availability"],"out")
@@ -245,9 +255,9 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 
     def test_uncertain_unknown_reframed_and_stale_no_change(self):
-        for changes,reason in (({"same_view":False},"align"),({"action":"unchanged"},"no lasting"),
+        for changes,reason in (({"same_view":False},"align"),({"action":"unchanged","garment_id":None,"evidence":"none"},"no lasting"),
                                ({"garment_id":"invented"},"valid catalog")):
-            decision=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",garment_id=self.g,confidence=.99,reason="Test")
+            decision=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",garment_id=self.g,identity_confidence=.99,change_confidence=.99,reason="Test")
             self.model.compare_wardrobe.return_value=decision.model_copy(update=changes)
             result=self.capture()
             self.assertEqual(result["status"],"unchanged")
@@ -259,13 +269,70 @@ class TrackingTests(unittest.TestCase):
         """Separate missing identity, missing evidence and below-threshold identity."""
         decision=self.model.compare_wardrobe.return_value
         for changes,reason in (({"garment_id":None},"one garment"),({"evidence":"none"},"leaving storage"),
-                               ({"confidence":.85},"90%"),({"action":"review"},"could not verify")):
+                               ({"identity_confidence":.85},"90%"),({"change_confidence":.85},"90%"),({"action":"review"},"could not verify")):
             self.model.compare_wardrobe.return_value=decision.model_copy(update=changes)
             result=self.capture()
             self.assertEqual(result["status"],"review")
             self.assertIn(reason,result["reason"])
-            self.assertEqual(result["confidence"],changes.get("confidence",.99))
+            self.assertEqual(result["confidence"],min(changes.get("identity_confidence",.99),changes.get("change_confidence",.99))
+                             if result["garment_id"] is not None else 0.0)
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
+
+    def test_uncertain_direction_retains_identity_and_reason_on_pair(self):
+        """A plausible two-frame match is actionable without silently mutating inventory."""
+        decision=self.model.compare_wardrobe.return_value
+        for action in ("review","unchanged"):
+            self.model.compare_wardrobe.return_value=decision.model_copy(update={
+                "action":action,"evidence":"ambiguous","identity_confidence":.96,
+                "change_confidence":.4,"reason":"Matching collar; departure not visible"})
+            result=self.capture(frames=[BEFORE,AFTER])
+            self.assertEqual(result["status"],"review")
+            self.assertEqual(result["garment_id"],self.g)
+            self.assertEqual(result["identity_confidence"],.96)
+            self.assertEqual(result["change_confidence"],.4)
+            self.assertEqual(result["confidence"],.4)
+            self.assertEqual(result["model_reason"],"Matching collar; departure not visible")
+        state=self.w.state()
+        self.assertEqual(state["garments"][0]["availability"],"available")
+        self.assertEqual(len(state["tracking_reviews"]),2)
+        event=state["tracking_reviews"][0]["event_id"]
+        self.assertEqual(self.w.resolve_tracking(event,"remove",self.g)["status"],"removed")
+        self.assertFalse(self.w.state()["tracking_reviews"])
+
+    def test_alternate_reference_is_explicit_local_bounded_and_not_a_duplicate_garment(self):
+        route=f"/api/garments/{self.g}/tracking-reference"
+        with TestClient(create_app(self.tmp.name),base_url="http://127.0.0.1:8000",client=("127.0.0.1",1234)) as client:
+            files={"photo":("alternate.jpg",DURING,"image/jpeg")}
+            self.assertEqual(client.post(route,files=files,headers={"Origin":"https://untrusted.invalid"}).status_code,403)
+            self.assertEqual(client.post(route,files=files).status_code,200)
+            self.assertEqual(client.post(route,files=files).status_code,400)
+            garments=client.get("/api/state").json()["garments"]
+            self.assertEqual(len(garments),1)
+            self.assertEqual(garments[0]["learned"],1)
+            self.assertEqual(garments[0]["availability"],"available")
+        # One model call still contains the original and the alternate for the same ID.
+        self.capture()
+        candidates=self.model.compare_wardrobe.call_args.args[1]
+        self.assertEqual([g["id"] for g in candidates],[self.g])
+        self.assertIn("alternate_ref",candidates[0])
+        self.assertNotEqual(candidates[0]["ref"],candidates[0]["alternate_ref"])
+
+    def test_local_order_never_excludes_and_caps_alternates(self):
+        # Explicit alternate views with distinct bytes; colour is only a ranking hint.
+        others=[]
+        for i in range(4):
+            gid=self.w.enroll(scene(40+i*10),"shirt",str(i),"auto",0)
+            self.w.add_tracking_reference(gid,scene(100+i*10))
+            others.append(gid)
+        self.w.add_tracking_reference(self.g,DURING)
+        self.model.compare_wardrobe.return_value=self.model.compare_wardrobe.return_value.model_copy(
+            update={"action":"review","garment_id":None,"identity_confidence":0,"evidence":"ambiguous"})
+        result=self.capture()
+        packet=self.model.compare_wardrobe.call_args.args[1]
+        self.assertCountEqual([g["id"] for g in packet],[self.g,*others])
+        self.assertEqual(sum("alternate_ref" in g for g in packet),3)
+        self.assertEqual(result["candidates"],[g["id"] for g in packet])
+        self.assertEqual(self.w.state()["tracking_reviews"][0]["candidates"],result["candidates"])
 
     def test_repeated_action_does_not_offer_the_reverse_change(self):
         """A repeated removal can never create a suggested return."""
@@ -279,7 +346,7 @@ class TrackingTests(unittest.TestCase):
         other=self.w.enroll(DURING,"shirt","Blue","auto",0)
         self.model.model=MODEL
         self.model.compare_wardrobe.return_value=TrackingDecision(same_view=True,action="review",
-            evidence="ambiguous",garment_id=None,confidence=.54,reason="Similar sleeves")
+            evidence="ambiguous",garment_id=None,identity_confidence=0,change_confidence=.54,reason="Similar sleeves")
         app=create_app(self.tmp.name,model=self.model)
         camera=app.state.live_camera
         camera.active={"stop":False}
@@ -324,7 +391,7 @@ class TrackingTests(unittest.TestCase):
         seen=[]
         def response(req):
             body=json.loads(req.content);seen.append(body)
-            decision=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",garment_id=self.g,confidence=.99,reason="Observed")
+            decision=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",garment_id=self.g,identity_confidence=.99,change_confidence=.99,reason="Observed")
             return httpx.Response(200,json={"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":decision.model_dump_json()}]}]})
         with patch.dict("os.environ",{"TEXTILE_MODEL":"gpt-6-luna"}),httpx.Client(transport=httpx.MockTransport(response)) as transport:
             self.w.model=Astra(transport)
@@ -334,7 +401,11 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(body["reasoning"]["effort"],"low")
         self.assertFalse(body["store"]);self.assertEqual(body["max_output_tokens"],1200)
         images=[i for i in body["input"][0]["content"] if i["type"]=="input_image"]
-        self.assertEqual(len(images),4)
+        self.assertEqual(len(images),5)
+        self.assertIn("Aligned changed-region close-ups",str(body["input"][0]["content"]))
+        schema=body["text"]["format"]["schema"]
+        self.assertIn("identity_confidence",schema["required"])
+        self.assertIn("change_confidence",schema["required"])
         for image in images:
             self.assertLessEqual(max(Image.open(io.BytesIO(base64.b64decode(image["image_url"].split(",")[1]))).size),640)
 
@@ -344,7 +415,7 @@ class TrackingTests(unittest.TestCase):
         def response(req):
             seen.append(json.loads(req.content))
             result=TrackingDecision(same_view=True,action="review",evidence="ambiguous",
-                                    garment_id=None,confidence=.4,reason="Two similar garments")
+                                    garment_id=None,identity_confidence=0,change_confidence=.4,reason="Two similar garments")
             part={"type":"output_text","text":result.model_dump_json()}
             return httpx.Response(200,json={"status":"completed","output":[{"type":"message","content":[part]}]})
         self.assertEqual(MODEL,"gpt-6.2-sol")
@@ -359,7 +430,7 @@ class TrackingTests(unittest.TestCase):
             allowed=request["text"]["format"]["schema"]["properties"]["garment_id"]["anyOf"]
             self.assertEqual(allowed,[{"type":"string","enum":[self.g]},{"type":"null"}])
             self.assertEqual([parts[1]["text"],parts[3]["text"]],["Baseline","Settled final"])
-            self.assertEqual(sum(p["type"]=="input_image" for p in parts),3)
+            self.assertEqual(sum(p["type"]=="input_image" for p in parts),4)
             self.assertTrue(request["text"]["format"]["strict"])
             self.assertFalse(request["store"])
 

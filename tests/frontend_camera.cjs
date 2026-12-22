@@ -35,6 +35,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
     state.garments.push({id:"shirt1",category:"shirt",color:"Plaid",availability:"available",ref:"images/shirt.jpg",art:"images/shirt.png"});
     value=structuredClone(state)
    }
+   if(url==="/api/garments/shirt1/tracking-reference"){state.garments[0].learned=1;value={ok:true}}
    if(url==="/api/garments/shirt1/availability"){state.garments[0].availability=opts.body.available==="true"?"available":"out";value={ok:true}}
    if(url==="/api/live-camera/connect"){live={connected:true,streaming:false,frame_ready:false,error:null};value={...live}}
    if(url==="/api/live-camera/status")value={...live};
@@ -66,6 +67,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(byText(panel,"Add to wardrobe").disabled,false);
  await catalogTab.onclick();assert.deepEqual(revoked,["blob:illustration"]);
  await byText(panel,"Load reference shirts").onclick();assert(byText(panel,"Available"));
+ const alternate=byLabel(panel,"Alternate photo");alternate.files=[{size:900}];
+ await byText(panel,"Save reference photo").onclick();assert(byText(panel,"1 confirmed alternate view(s)"));
+ assert(requests.some(r=>r.url==="/api/garments/shirt1/tracking-reference"));
  await scanTab.onclick();await flush();assert(byText(panel,"Live wardrobe camera"));
  assert(!byText(panel,"Actual outcome"));assert(!byText(panel,"Score trial"));
  const address=byLabel(panel,"Camera IPv4");address.value="192.168.0.200";
@@ -141,11 +145,15 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  // Scan must distinguish a tentative identity from a completed inventory update.
  await byText(panel,"Start tracking").onclick();
  state.tracking_reviews=[{...review,event_id:"tentative",garment_id:"shirt1"}];
- Object.assign(tracking,{event_id:"tentative",frame_count:2,result:{status:"review",reason:"Check removal",garment_id:"shirt1",confidence:.85}});
- await timers.get(1000)();assert(byText(panel,"Suggested match"));assert(byText(panel,"Model score · 85%"));
+ Object.assign(tracking,{event_id:"tentative",frame_count:2,result:{status:"review",reason:"Check removal",garment_id:"shirt1",confidence:.85,identity_confidence:.98,change_confidence:.85,model_reason:"Plaid but motion unclear"}});
+ await timers.get(1000)();assert(byText(panel,"Suggested match"));assert(byText(panel,"Garment match: 98% · Change evidence: 85%"));assert(byText(panel,"Vision: Plaid but motion unclear"));
  assert(find(panel,n=>n.src==="/images/shirt.jpg"));assert(byText(panel,"Plaid shirt"));assert(byText(panel,"Available"));
+ // Confirm the proposed garment directly from Scan without stopping live tracking.
+ await byText(panel,"Confirm removal").onclick();
+ assert(tracking.enabled);assert(byText(panel,"Unavailable"));assert.equal(catalogTab.textContent,"Wardrobe");
  // Leaving before a second analysis completes must not strand a stale item
  // in the builder or wipe edits when the inventory update arrives.
+ state.garments[0].availability="available";
  Object.assign(tracking,{event_id:"late",processing:true,result:null});await timers.get(1000)();assert(nextModel.disabled);
  await outfitTab.onclick();assert(!tracking.enabled);assert(byText(panel,"shirt"));
  const draft=find(panel,n=>n["aria-label"]==="Favorite name"),occasion=byLabel(panel,"Occasion");

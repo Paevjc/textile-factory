@@ -72,6 +72,10 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         if not can_manage(request): raise HTTPException(403,"Change availability from the local console")
         w.set_availability(str(g),available)
         return {"ok":True}
+    @app.post("/api/garments/{g}/tracking-reference")
+    def tracking_reference(g:UUID, request:Request, photo:UploadFile):
+        if not can_manage(request): raise HTTPException(403,"Add references from the local console")
+        return w.add_tracking_reference(str(g),photo.file.read(MAX_BYTES+1))
     @app.post("/api/garments/preview")
     def preview(photo:UploadFile, tolerance:int=Form(38,ge=0,le=180)):
         art,swatch=illustration(jpeg(photo.file.read(MAX_BYTES+1)),tolerance)

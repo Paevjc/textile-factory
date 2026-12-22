@@ -5,7 +5,7 @@ from collections import deque
 from dataclasses import dataclass
 from uuid import uuid4
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 from starlette.concurrency import run_in_threadpool
 from .models import MODEL, TRACKING_MODELS
 
@@ -95,6 +95,49 @@ def valid_sequence(photos):
     if not all(map(usable,views)) or not distinct(compare(views[0],views[-1])):
         return False
     return len(views)==2 or (distinct(compare(views[0],views[1])) and distinct(compare(views[1],views[2])))
+
+
+def focus_views(before, after):
+    """Find a padded, aligned close-up from the settled endpoints.
+
+    The focus is a visual hint, not a segmentation or proof of a removal.
+    Return None for diffuse changes; the model still sees the full frames.
+    """
+    a,b=thumbnail(before),thumbnail(after)
+    pair=compare(a,b)
+    if not distinct(pair):
+        return None
+    x1,y1,x2,y2=INNER
+    residual=ImageChops.subtract(
+        b.crop((x1+pair.dx,y1+pair.dy,x2+pair.dx,y2+pair.dy)),
+        a.crop(INNER),offset=128)
+    hist=residual.histogram()
+    total=sum(hist)
+    acc=0
+    for centre,n in enumerate(hist):
+        acc+=n
+        if acc>=total/2: break
+    mask=residual.point(lambda v: 255 if abs(v-centre)>22 else 0)
+    box=mask.filter(ImageFilter.MedianFilter(3)).getbbox()
+    if not box:
+        return None
+    # Include the collar/adjacent fabric instead of a tight silhouette of only
+    # changed pixels. Crop in each original frame's coordinate system.
+    l,t,r,d=box
+    pad=max(4,round(max(r-l,d-t)*.18))
+    box=(max(x1,x1+l-pad),max(y1,y1+t-pad),
+         min(x2,x1+r+pad),min(y2,y1+d+pad))
+    l,t,r,d=box
+    if (r-l)*(d-t)>.65*WIDTH*HEIGHT:
+        return None
+    crops=[]
+    for raw,dx,dy in ((before,0,0),(after,pair.dx,pair.dy)):
+        with Image.open(io.BytesIO(raw)) as image:
+            w,h=image.size
+            crop=(round((l+dx)*w/WIDTH),round((t+dy)*h/HEIGHT),
+                  round((r+dx)*w/WIDTH),round((d+dy)*h/HEIGHT))
+            crops.append(image.convert("RGB").crop(crop))
+    return tuple(crops)
 
 
 class SequenceDetector:

@@ -23,16 +23,24 @@ function input(type,value=""){let n=E("input");n.type=type;n.value=value;return 
 const garments=()=>state.garments, garment=id=>garments().find(g=>g.id===id), name=g=>g?g.color+" "+g.category:"Unknown";
  function photo(g,real=false){const a=E("article");if(g?.ref){const im=E("img");im.src="/"+(real?g.ref:g.art||g.ref);im.alt=name(g);im.loading="lazy";a.append(im)}a.append(E("h3",name(g)),E("p",g?.availability==="available"?"Available":g?.availability==="deleted"?"Archived":"Unavailable",g?.availability==="available"?"ok":"warn"));return a}
 function preview(ids){const grid=E("div","","preview");ids.filter(Boolean).forEach(id=>grid.append(photo(garment(id)||state.archived_garments?.find(g=>g.id===id))));return grid}
+function trackingDetails(result,card){
+ if(Number.isFinite(result.identity_confidence)&&Number.isFinite(result.change_confidence)){
+   card.append(E("p","Garment match: "+Math.round(result.identity_confidence*100)+"% · Change evidence: "+Math.round(result.change_confidence*100)+"%","muted"))
+ }else if(Number.isFinite(result.confidence)){
+   card.append(E("p","Model score · "+Math.round(result.confidence*100)+"%","muted"))
+ }
+ if(result.model_reason)card.append(E("p","Vision: "+result.model_reason,"muted"))
+}
 // A proposed identity is only a suggestion. Show the reference and the precise
 // inventory action before the user confirms, even after a page reload.
-function trackingReview(review){
+function trackingReview(review,makeButton=button,inline=false){
  const card=E("article","","tracking-review"),controls=E("div","","row"),reference=E("img");
  const candidates=review.candidates.map(garment).filter(g=>g&&["available","out"].includes(g.availability));
  const choices=candidates.map(g=>[g.id,name(g)+(g.availability==="available"?" · Available":" · Unavailable")]);
  const suggestion=candidates.find(g=>g.id===review.garment_id);
  const choice=select(choices,suggestion?.id||"","Choose a garment");
  const resolve=(action,id)=>api("/api/live-camera/tracking/reviews/"+review.event_id,{action,garment_id:id});
- const confirmChange=button("",()=>{
+ const confirmChange=makeButton("",()=>{
    const g=garment(choice.value);
    return resolve(g.availability==="available"?"remove":"return",g.id)
  },"primary");
@@ -45,8 +53,10 @@ function trackingReview(review){
  }
  choice.onchange=updateChoice;updateChoice();
  const title=review.action==="remove"?"Possible removal":review.action==="return"?"Possible return":"Unclear change";
- controls.append(reference,label("Garment",choice),confirmChange,button("Dismiss",()=>resolve("dismiss",null)));
- card.append(E("h3",title+" · "+new Date(review.captured_at).toLocaleString()),E("p",review.reason,"muted"),controls);
+ controls.append(reference,label("Garment",choice),confirmChange,makeButton("Dismiss",()=>resolve("dismiss",null)));
+ if(inline)return controls;
+ card.append(E("h3",title+" · "+new Date(review.captured_at).toLocaleString()),E("p",review.reason,"muted"));
+ trackingDetails(review,card);card.append(controls);
  return card
 }
 function catalog(){
@@ -64,6 +74,17 @@ function catalog(){
     const data=new FormData();data.append("available",String(g.availability!=="available"));
     return api("/api/garments/"+g.id+"/availability",data)
   }));
+  const extra=E("details"),file=input("file");
+  file.accept="image/jpeg,image/png,image/webp";
+  const addView=button("Save reference photo",()=>{
+    if(!file.files?.length)throw Error("Choose a photo of this garment.");
+    const data=new FormData();data.append("photo",file.files[0]);
+    return api("/api/garments/"+g.id+"/tracking-reference",data)
+  });
+  extra.append(E("summary","Add hanging / side reference"),E("p","Upload a close-up of this exact garment as seen on the rail. Saved locally; may be sent during armed cloud tracking.","muted"),
+    label("Alternate photo",file),addView);
+  if(g.learned)extra.append(E("p",g.learned+" confirmed alternate view(s)","muted"));
+  a.append(extra);
   a.append(action("Delete",()=>{
    if(!confirm(`Delete ${name(g)} from your wardrobe? Past outfit records will be kept.`))return;
    run(()=>api("/api/garments/"+g.id,{},"DELETE"))()
@@ -96,7 +117,7 @@ function cameraPanel(){
  model.onchange=()=>{cameraModel=model.value};
  function showPending(){
    pending.hidden=!state.tracking_reviews?.length;
-   pending.textContent=pending.hidden?"":"Check pending changes in Wardrobe. Opening Wardrobe stops tracking."
+   pending.textContent=pending.hidden?"":"Check pending changes in Wardrobe or confirm the latest match here. Opening Wardrobe stops tracking."
  }
  showPending();
  let mounted=true,busy=false,previewing=false,info=null,trackInfo=null,polling=false,eventId=null,lastResult=null;
@@ -119,7 +140,7 @@ function cameraPanel(){
  const disconnect=localButton("Disconnect",async()=>{stopImage();info=await api("/api/live-camera/disconnect",{});cameraAddress="";address.value=""});
  const arm=localButton("Start tracking",async()=>{
    const selected=model.value;
-   if(!window.confirm("Start tracking with "+selected+"? Each settled change sends the baseline, the changed view, an optional movement photo and known garment references. Confident removals mark items unavailable. Confident returns mark them available. Uncertain matches wait for your confirmation."))return;
+   if(!window.confirm("Start tracking with "+selected+"? Each settled change sends the baseline, the changed view, optional movement photo and changed-region close-ups, and known garment references including up to three alternate views. Confident removals mark items unavailable. Confident returns mark them available. Uncertain matches wait for your confirmation."))return;
    trackInfo=await api("/api/live-camera/tracking/start",{model:selected});eventId=null;lastResult=null;frames.replaceChildren();eventResult.replaceChildren()
  },"primary");
  const disarm=localButton("Stop tracking",async()=>{trackInfo=await api("/api/live-camera/tracking/stop",{})});
@@ -162,13 +183,15 @@ function cameraPanel(){
        const nextState=await api("/api/state");if(!mounted)return;setState(nextState);showPending();
        lastResult=result.status;
        eventResult.replaceChildren(E("p",result.reason,changed?"ok":"muted"));
-       if(Number.isFinite(result.confidence))eventResult.append(E("p","Model score · "+Math.round(result.confidence*100)+"%","muted"));
+       trackingDetails(result,eventResult);
        const g=garment(result.garment_id);
        if(changed&&g)eventResult.append(photo(g,true));
        // Show the catalog photo beside the camera evidence without applying a guess.
-       if(result.status==="review"&&state.tracking_reviews?.some(r=>r.event_id===eventId)){
+       const awaiting=state.tracking_reviews?.find(r=>r.event_id===eventId);
+       if(result.status==="review"&&awaiting){
          if(g)eventResult.append(E("h3","Suggested match"),photo(g,true));
-         eventResult.append(action("Review in Wardrobe",()=>openTab("catalog"),"primary"))
+         eventResult.append(trackingReview(awaiting,localButton,true),
+           action("Review in Wardrobe",()=>openTab("catalog")))
        }
      }
      syncButtons()

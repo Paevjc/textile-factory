@@ -61,8 +61,14 @@ class TrackingDecision(Strict):
     action: Literal["remove","return","review","unchanged"]
     evidence: Literal["leaving_in_motion","carried_out_in_final","stored_in_final","ambiguous","none"]
     garment_id: str | None
-    confidence: float = Field(ge=0,le=1)
+    identity_confidence: float = Field(ge=0,le=1)
+    change_confidence: float = Field(ge=0,le=1)
     reason: str = Field(max_length=300)
+
+    @property
+    def confidence(self):
+        # Keep the previous result score for existing clients and stored reviews.
+        return min(self.identity_confidence,self.change_confidence) if self.garment_id is not None else 0.0
 
 class TrackingStart(Strict):
     """Optional session override for the live comparison only."""

@@ -84,3 +84,9 @@ The isolated `d1efec1` snapshot passed 70 Python tests, Python compilation, Java
 - The main integration checkout passed 73 Python tests, Python compilation, JavaScript syntax, the frontend simulation and five host motion tests. Model input tests checked that the allowed garment IDs exactly match the supplied catalog references.
 - A synthetic two-shirt HTTP test reproduced an ambiguous change with no selected garment. The user selected one shirt, confirmed a removal and saw the updated result in Scan. A fresh database connection showed only that shirt out, no pending change and no wear record. A duplicate confirmation was rejected.
 - Headless Edge with intercepted requests verified that a late response updates Outfit Builder without losing typed edits. The updated styling passed the desktop and mobile checks. These tests used simulated model decisions and do not measure garment recognition accuracy.
+
+### Focused identity and alternate reference follow-up
+
+- 77 Python tests passed (synthetic aligned change crops, local colour ranking without candidate exclusion, capped confirmed alternates, independent identity/change scores, ambiguous two-frame identity preserved, chronology, positive-evidence gating, one request per event and no wear changes). Python compile and JavaScript syntax passed.
+- Frontend simulation passed: alternate-photo upload, both confidence scores, model visual explanation, and inline confirmation in Scan without disarming the feed, plus the earlier catalog/builder flows.
+- No actual hardware, paid provider request, new real image, dependency or model weights were used. Recognition accuracy, confidence calibration and cost per real event remain pending. The extra crop and optional views are bounded to one extra close-up image and three alternate references per cloud request.

@@ -101,6 +101,23 @@ class Wardrobe:
             c.execute("INSERT INTO examples VALUES(?,?,?,?,?)",(g,ref,dump(features),at,"front"))
             return g
 
+    def add_tracking_reference(self,g,raw):
+        """An explicitly labeled close-up; never learn automatically from event guesses."""
+        photo=jpeg(raw)
+        with Image.open(io.BytesIO(photo)) as im:
+            if min(im.size)<32: raise ValueError("Choose a larger photo")
+            features=signature(im)
+        with self.lock,self.store.tx() as c:
+            garment=c.execute("SELECT ref FROM active_garments WHERE id=?",(g,)).fetchone()
+            if not garment: raise ValueError("unknown garment")
+            ref="images/"+hashlib.sha256(photo).hexdigest()+".jpg"
+            if c.execute("SELECT 1 FROM active_garments WHERE ref=?",(ref,)).fetchone() or c.execute(
+                    "SELECT 1 FROM examples WHERE ref=?",(ref,)).fetchone():
+                raise ValueError("This reference photo is already enrolled.")
+            self._write_image(photo)
+            c.execute("INSERT INTO examples VALUES(?,?,?,?,?)",(g,ref,dump(features),now(),"confirmed"))
+        return {"ok":True}
+
     def delete_garment(self,g):
         with self.lock,self.store.tx() as c:
             if not c.execute("SELECT 1 FROM garments WHERE id=?",(g,)).fetchone():
@@ -146,6 +163,39 @@ class Wardrobe:
               (availability='available' AND (?='auto' OR area_id IN (?, 'auto'))))
             ORDER BY id""",(cutoff,area,area)))
 
+    def _tracking_packet(self,garments,examples,photos):
+        """Order all candidates by a weak local colour hint, never exclude or auto-match."""
+        from .tracking import focus_views
+        crops=focus_views(photos[0],photos[-1])
+        queries=[signature(im) for im in crops] if crops else None
+        hints=[]
+        for garment in garments:
+            gid=garment["id"]
+            views=examples.get(gid,[])
+            # A removal candidate should resemble Before; a return candidate After.
+            query=queries[garment["availability"]=="out"] if queries else None
+            distances=[]
+            for view in views:
+                if query is None: continue
+                try:
+                    f=json.loads(view["features"])
+                    if isinstance(f,list) and len(f)==len(query) and all(isinstance(v,(int,float)) and 0<=v<=1 for v in f):
+                        distances.append(sum(abs(a-b) for a,b in zip(query,f)))
+                except (TypeError,ValueError):
+                    pass  # legacy/corrupt colour hints must not prevent cloud matching
+            score=min(distances,default=2.0)
+            alternate=next((v["ref"] for v in views if v["kind"]=="confirmed" and v["ref"]!=garment["ref"]),None)
+            hints.append((score,dict(garment),alternate))
+        hints.sort(key=lambda item:item[0])
+        # At most three extra example photos; no extra API requests or silent
+        # exclusion of similar-looking candidates by the colour-only heuristic.
+        remaining=3
+        for _,garment,alternate in hints:
+            if alternate and remaining:
+                garment["alternate_ref"]=alternate
+                remaining-=1
+        return [g for _,g,_ in hints]
+
     def _tracking_reviews(self,c):
         """Expose pending decisions without keeping camera photos or stale choices."""
         pending=[]
@@ -153,7 +203,8 @@ class Wardrobe:
                 WHERE json_extract(result,'$.status')='review' ORDER BY captured_at DESC"""):
             item=json.loads(row["result"])
             eligible=self._tracking_references(c,item["area_id"],item["changed_at"])
-            ids=[g["id"] for g in eligible if g["id"] in item["candidates"]]
+            eligible_ids={g["id"] for g in eligible}
+            ids=[gid for gid in item["candidates"] if gid in eligible_ids]
             if ids and (item["garment_id"] is None or item["garment_id"] in ids):
                 pending.append(dict(item,event_id=row["id"],captured_at=row["captured_at"],candidates=ids))
         return pending
@@ -198,7 +249,7 @@ class Wardrobe:
             return {"status":"unchanged","reason":reason,"garment_id":None}
         if not decision.same_view:
             return unchanged("The camera views did not align. Keep the same framing and try again.")
-        if decision.action=="unchanged":
+        if decision.action=="unchanged" and decision.garment_id is None and decision.evidence=="none":
             return unchanged("The model found no lasting removal or return. Inventory unchanged.")
         # A manual correction or deletion during inference takes precedence.
         current={g["id"]:g for g in self._tracking_references(c,area,cutoff)}
@@ -211,7 +262,7 @@ class Wardrobe:
         garment=eligible.get(gid)
         if not garment:
             reason="The change could not be matched to one garment. Choose the item in Wardrobe."
-        elif decision.action=="review":
+        elif decision.action in {"review","unchanged"}:
             reason="The model suggested a garment but could not verify the change. Confirm it in Wardrobe."
         elif decision.action=="remove" and garment["availability"]=="out":
             return unchanged("This garment is already marked unavailable.")
@@ -222,14 +273,16 @@ class Wardrobe:
             reason="No photo clearly showed the garment leaving storage. Confirm the removal in Wardrobe."
         elif decision.action=="return" and decision.evidence!="stored_in_final":
             reason="The final photo did not clearly show the garment back in storage. Confirm in Wardrobe."
-        elif decision.confidence<self.track_threshold:
-            reason=f"The match scored below the {self.track_threshold:.0%} automatic update threshold. Confirm in Wardrobe."
+        elif decision.identity_confidence<self.track_threshold:
+            reason=f"Garment identity scored below the {self.track_threshold:.0%} automatic update threshold. Confirm in Wardrobe."
+        elif decision.change_confidence<self.track_threshold:
+            reason=f"Removal or return evidence scored below the {self.track_threshold:.0%} automatic update threshold. Confirm in Wardrobe."
         else:
             return self._record_change(c,event_id,area,at,garment,decision.action,
                                        "Live tracking: "+decision.reason[:240])
         # Save the limited choice set and observation time for later confirmation.
         return {"status":"review","reason":reason,
-                "garment_id":gid,"action":decision.action if decision.action!="review" else None,
+                "garment_id":gid,"action":decision.action if decision.action in {"remove","return"} else None,
                 "area_id":area,"changed_at":cutoff,"candidates":list(eligible)}
 
     def track_change(self, capture_id, area_id, captured_at, raw_frames, *, changed_at=None, model=None):
@@ -264,8 +317,16 @@ class Wardrobe:
             # Reuse the original table so upgrades retain their rolling budget and event history.
             c.execute("INSERT INTO live_removals VALUES(?,?,?,?,?)",
                       (capture_id,at,digest,now(),dump(outcome("failed","Analysis interrupted. Start a new event."))))
+            examples={g["id"]:records(c.execute(
+                """SELECT ref,features,kind FROM examples WHERE garment_id=? AND created_at<=?
+                    ORDER BY created_at DESC LIMIT 8""",(g["id"],cutoff))) for g in garments}
         try:
-            response=self.model.compare_wardrobe(photos,garments,self.store.root,model=model)
+            packet=self._tracking_packet(garments,examples,photos)
+            # Preserve the original immutable garment rows for chronology checks,
+            # but use the same candidate order in the prompt and pending choice.
+            by_id={g["id"]:g for g in garments}
+            garments=[by_id[g["id"]] for g in packet]
+            response=self.model.compare_wardrobe(photos,packet,self.store.root,model=model)
             decision=TrackingDecision.model_validate(response)
         except Exception:
             decision=None
@@ -274,7 +335,10 @@ class Wardrobe:
                 result=outcome("failed","Cloud analysis failed. Tracking stopped. Inventory unchanged.")
             else:
                 result=self._apply_tracking(c,capture_id,area_id,at,cutoff,garments,decision,len(photos)==3)
-                result["confidence"]=decision.confidence
+                result.update(confidence=decision.confidence,
+                              identity_confidence=decision.identity_confidence if decision.garment_id is not None else 0.0,
+                              change_confidence=decision.change_confidence,
+                              model_reason=decision.reason)
             c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),capture_id))
             return result
 

@@ -2,7 +2,7 @@
 
 ## Current product (v0.4)
 
-The [current handoff](CONTEXT.md) supersedes the earlier multi-screen prototype below. Scan explicitly arms a local CameraWebServer sampler. It compares a stable baseline with a settled change and includes a distinct movement frame when available. One Sol or Astra request compares those frames with known front references. The service checks the evidence, identity, confidence, direction and timing before changing availability in SQLite. Wardrobe displays uncertain changes for confirmation. Camera events never record wear. The earlier architecture remains below for retained legacy APIs and firmware.
+The [current handoff](CONTEXT.md) supersedes the earlier multi-screen prototype below. Scan explicitly arms a local CameraWebServer sampler. It compares a stable baseline with a settled change and includes a distinct movement frame when available. Local aligned change-region crops and coarse colour signatures provide focus and weak reference ordering, not identification or a decision. One Sol or Astra request compares full scenes, optional paired close-ups and all eligible front references plus up to three explicitly confirmed alternate views. The structured output separates identity and change confidence. The service checks positive evidence, both scores, direction and timing before changing availability in SQLite. Scan and Wardrobe display the visual reason and uncertain matches for confirmation. Camera events never record wear. The earlier architecture remains below for retained legacy APIs and firmware.
 
 ## Legacy architecture (v0.3)
 
@@ -85,6 +85,7 @@ Browse Swagger at /docs. Main routes:
 - POST /api/live-camera/connect (private IPv4, camera-visible area); GET /api/live-camera/status, /api/live-camera/stream
 - POST /api/live-camera/snapshot (capture UUID, explicit processing), /stop, /disconnect (under /api/live-camera)
 - POST /api/reviews/{id} (resolve: add/present/remove/dismiss)
+- POST /api/garments/{id}/tracking-reference (local-only multipart photo of a known garment; no change to availability)
 - POST /api/garments/{id}/put-away
 - POST /api/recommend, /api/favorites, /api/plans, /api/wear
 - POST /api/demo/{step} (offline only)
