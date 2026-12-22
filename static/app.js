@@ -1,8 +1,9 @@
+(() => {
 "use strict";
 const $=s=>document.querySelector(s), panel=$("#panel");
 const E=(tag,text="",cls="")=>{const n=document.createElement(tag); n.textContent=text;n.className=cls;return n};
 function newUuid(){const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join("-")}
-let state,health,tab="catalog",top="",bottom="",layer="",currentSuggestion=null;
+let state,health,tab="catalog",selectedTop="",bottom="",layer="",currentSuggestion=null;
 const tops=new Set(["shirt","t-shirt","polo","sweater"]),bottoms=new Set(["trousers","jeans","shorts"]);
 const msg=(text,ok=false)=>{const n=$("#message");n.textContent=text;n.className=ok?"success":""};
 async function api(url,data,method="POST"){
@@ -35,7 +36,7 @@ function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.review
  const candidates=[...new Set([p.garment_id,...p.candidates].filter(Boolean))];a.append(preview(candidates));
  const g=select(idSelect(garments()),p.garment_id||candidates[0]||"");const cat=select(["shirt","t-shirt","polo","trousers","jeans","shorts","jacket","sweater","other"].map(x=>[x,x]),p.category||"");const color=input("text",p.color||""),pattern=input("text",p.pattern||"");
  const row=E("div","","row");row.append(label("Existing item",g),button("Confirm in storage",()=>api("/api/reviews/"+r.id,{action:"present",garment_id:g.value})),button("Confirm removed",()=>api("/api/reviews/"+r.id,{action:"remove",garment_id:g.value})),label("Category",cat),label("Colour",color),label("Pattern",pattern),button("Add as new",()=>api("/api/reviews/"+r.id,{action:"add",category:cat.value,color:color.value,pattern:pattern.value})),button("Dismiss",()=>api("/api/reviews/"+r.id,{action:"dismiss"})));a.append(row);panel.append(a)}}
-function outfit(){panel.append(E("h2","Outfit builder"));const t=select(idSelect(garments().filter(g=>tops.has(g.category))),top),b=select(idSelect(garments().filter(g=>bottoms.has(g.category))),bottom),l=select(idSelect(garments().filter(g=>g.category==="jacket")),layer,"No jacket"),n=input("text");const update=()=>{top=t.value;bottom=b.value;layer=l.value;view.replaceChildren(preview([top,bottom,layer]))};const view=E("div");[t,b,l].forEach(x=>x.onchange=update);update();const row=E("div","","row");row.append(label("Top",t),label("Bottom",b),label("Layer",l),label("Save name",n),button("Save favorite",()=>api("/api/favorites",{name:n.value,garment_ids:[top,bottom,layer].filter(Boolean)}),"primary"));panel.append(row,view);
+function outfit(){panel.append(E("h2","Outfit builder"));const t=select(idSelect(garments().filter(g=>tops.has(g.category))),selectedTop),b=select(idSelect(garments().filter(g=>bottoms.has(g.category))),bottom),l=select(idSelect(garments().filter(g=>g.category==="jacket")),layer,"No jacket"),n=input("text");const update=()=>{selectedTop=t.value;bottom=b.value;layer=l.value;view.replaceChildren(preview([selectedTop,bottom,layer]))};const view=E("div");[t,b,l].forEach(x=>x.onchange=update);update();const row=E("div","","row");row.append(label("Top",t),label("Bottom",b),label("Layer",l),label("Save name",n),button("Save favorite",()=>api("/api/favorites",{name:n.value,garment_ids:[selectedTop,bottom,layer].filter(Boolean)}),"primary"));panel.append(row,view);
  const occasion=input("text","casual");panel.append(E("h3","Recommend from available wardrobe"),label("Occasion",occasion),button("Generate",async()=>{const r=await api("/api/recommend",{occasion:occasion.value});if(!r.outfits.length)throw Error("No available top and bottom");tab="today"}))}
 function today(){panel.append(E("h2","Today's outfit"),E("p","Only confirmed outfits enter history. You may correct a suggestion or add a folded item."));
  const s=select(state.suggestions.map(x=>[x.id,x.kind+" · "+new Date(x.selection_at).toLocaleString()]),currentSuggestion||"","Manual confirmation");const list=E("div","","row");let selectedReviews=[];
@@ -48,4 +49,6 @@ function planner(){panel.append(E("h2","Saved outfits and date planner"));for(co
 function history(){panel.append(E("h2","Confirmed wear history"));for(const h of state.history){let a=E("article");a.append(E("h3",new Date(h.worn_at).toLocaleString()),preview(h.ids));panel.append(a)}if(!state.history.length)panel.append(E("p","No confirmed outfits yet."))}
 function render(){panel.replaceChildren();document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));({catalog,scan,reviews,outfit,today,planner,history})[tab]();}
 async function refresh(){[state,health]=await Promise.all([api("/api/state"),api("/health")]);$("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Offline demo";render()}
-document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{tab=b.dataset.tab;msg("");render()});refresh().catch(e=>msg(e.message));
+document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{if(!state){msg("The app is still loading. If this persists, refresh the page.");return}tab=b.dataset.tab;msg("");render()});
+refresh().catch(e=>{msg("Unable to load the wardrobe: "+e.message);panel.replaceChildren(E("p","Check the Python server and reload this page."));$("#mode").textContent="Connection error"});
+})();
