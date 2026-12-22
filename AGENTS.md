@@ -6,3 +6,12 @@
 - Run `python -m unittest discover -s tests -v`,  `python -m compileall -q textile tests`, `node --check static/app.js` and `node tests/frontend_camera.cjs` before pushing. Document untested integrations; do not claim real detection from scripted fixtures.
 
 - Live camera: only literal private IPv4 and fixed CameraWebServer ports. Never send live previews to the cloud or persist camera addresses; explicit snapshots reuse the existing capture pipeline.
+
+## Camera testing and handover
+
+- Pull the latest `codex/wardrobe-camera-plan` before testing. Read [capture behavior](docs/CAMERA_CAPTURE_PLAN.md), [board setup](firmware/README.md) and [bench results](docs/VERIFICATION.md). Build the sketch only when the branch contains `firmware/esp32cam_motion/esp32cam_motion.ino`.
+- The bench board is a **classic ESP32-CAM**, OV2640, AI Thinker pin map, USB serial carrier. The RAM diagnostic decoded two fresh 160 × 120 JPEGs. The original program and stored photos remain on the board. Get the owner's go-ahead and preserve existing contents privately before writing flash. Do not open, copy into this repo or upload existing photos. The XIAO sketch targets a different board.
+- Use a temporary data directory, offline mode, a trusted isolated LAN and non-personal test targets. Keep secrets out of chat, logs and commits. Local detector tests need no board. Create the ignored `artifacts/` directory, run `c++ -std=c++14 -Wall -Wextra tests/motion_test.cpp -o artifacts/motion_test` and execute the result.
+- Test the rail and a camera-visible folded shelf independently. Confirm idle checks every 5 s, 500 ms checks during movement and one 2–3 frame upload after 2 s of stability. Brief browsing, a returned view or a covered lens should produce no upload. Check that no other location receives the event.
+- Exercise a fast removal, an empty hanger, several returns together, obscured folded items, interrupted Wi-Fi and a repeated upload. A missing item alone must never mark it out. One capture ID should produce one processed batch. Only a user confirmation creates wear history.
+- Record board profile, software versions, observed counts, timing, missed changes and failures in `docs/VERIFICATION.md`. Separate synthetic, physical and authorized cloud findings. Do not include addresses, tokens, pictures or actual wardrobe contents.
