@@ -1,0 +1,37 @@
+/* Keep the optional Scan panel and persistent warning separate from ordinary camera controls. */
+.camera-panel details.grinch{margin-top:22px;text-align:left;min-width:0;overflow-wrap:anywhere}
+.grinch summary{font-size:17px;padding-inline:0}
+.grinch button:not(.primary){border:1px solid var(--line,#dfdfd6)}
+.grinch p{margin:6px 0 12px}
+.grinch p:empty,.grinch-banner span:empty{display:none}
+.grinch-badge,.grinch-counts,.grinch-banner{background:#eaf0e5;color:var(--accent,#244c3c)}
+.grinch-badge{font-size:13px;font-weight:600;padding:5px 10px;border-radius:16px}
+.grinch-counts:not(:empty){width:fit-content;padding:12px 14px;border-radius:12px;font-variant-numeric:tabular-nums;font-weight:600}
+.grinch-controls,.grinch-event,.grinch-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.grinch-controls:not(:empty){margin:12px 0}
+.grinch-controls label{display:flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer}
+.grinch-controls input[type=checkbox]{accent-color:var(--accent);min-height:18px;margin:0;padding:0;flex-shrink:0}
+.grinch-capture:not(:empty){background:var(--paper,#faf9f5);border-radius:14px;padding:16px;margin:10px 0;text-align:center}
+.grinch-capture canvas{display:block;width:min(100%,360px);border-radius:8px;margin:auto}
+.grinch-capture p::first-letter{text-transform:uppercase}
+.grinch-capture button{margin:0 8px 6px 0}
+.grinch h3{margin:22px 0 12px}
+.grinch-event{padding:10px 0;border-top:1px solid var(--line)}
+.grinch-event .grinch-controls{margin:0;gap:6px}
+.grinch-event button{padding:8px 14px;font-size:14px}
+.grinch-event{scroll-margin-top:160px}
+.grinch-event>.grinch-controls{margin-left:auto}
+.grinch-banner{position:sticky;top:8px;z-index:3;border-radius:16px;padding:12px 16px;margin-top:18px;overflow-wrap:anywhere}
+.grinch-banner:has([role=alert]:not(:empty)){background:#fbe7df;color:#863823}
+.grinch-banner button{margin-left:auto;background:white;color:var(--accent)}
+.grinch [hidden],.grinch-banner[hidden],.grinch-banner [hidden]{display:none}
+@media(min-width:800px){
+ .grinch-capture:not(:empty){display:grid;grid-template-columns:minmax(230px,360px) auto auto;gap:12px;align-items:start;justify-content:start;text-align:left}
+ .grinch-capture canvas{grid-area:1/1/4/2}
+ .grinch-capture p{grid-column:2/-1;align-self:end}
+}
+@media(max-width:560px){
+ .grinch-counts{font-size:14px}
+ .grinch-banner button{margin:0;width:100%}
+ .grinch-capture button{width:100%}
+}

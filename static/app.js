@@ -92,12 +92,12 @@ function cameraPanel(){
  for(const id of models)model.append(new Option(id,id));
  model.value=models.includes(cameraModel)?cameraModel:models[0];
  model.onchange=()=>{cameraModel=model.value};
+ let mounted=true,busy=false,previewing=false,info=null,trackInfo=null,polling=false,eventId=null,lastResult=null;
  function showPending(){
    pending.hidden=!state.tracking_reviews?.length;
-   pending.textContent=pending.hidden?"":"Check pending changes in Wardrobe. Opening Wardrobe stops tracking."
+   pending.textContent=pending.hidden?"":"Check pending changes in Wardrobe."+(trackInfo?.background?"":" Opening Wardrobe stops tracking.")
  }
  showPending();
- let mounted=true,busy=false,previewing=false,info=null,trackInfo=null,polling=false,eventId=null,lastResult=null;
  function localButton(text,fn,cls=""){const b=E("button",text,cls);b.type="button";b.onclick=async()=>{
    if(busy||!mounted)return;busy=true;syncButtons();msg("");
    try{await fn();if(mounted)await poll()}
@@ -137,6 +137,9 @@ function cameraPanel(){
    try{
      const [next,track]=await Promise.all([api("/api/live-camera/status"),api("/api/live-camera/tracking")]);
      if(!mounted)return;info=next;trackInfo=track;
+     grinch?.update(info,track);showPending();
+     placeholder.textContent=track.background?"Grinch mode is monitoring in the background.":"Connect your camera to start the live preview.";
+     if(eventId&&!track.event_id){eventId=lastResult=null;frames.replaceChildren();eventResult.replaceChildren()}
      status.textContent=info.error||(!info.connected?"Disconnected":info.streaming?(info.frame_ready?"Live · last frame "+new Date(info.last_frame_at).toLocaleTimeString():"Waiting for a fresh frame…"):"Camera connected · preview stopped");
      status.className=info.error?"warn":info.frame_ready?"ok":"muted";
      tracking.textContent=track.message;tracking.className=track.enabled?"ok":"muted";
@@ -174,9 +177,15 @@ function cameraPanel(){
  section.append(controls,status,viewport,actions,E("h2","Automatic wardrobe tracking"),
    E("p",health.mode==="cloud"?"Compare the baseline with each settled change. Up to "+health.track_limit+" checks per hour. Stop tracking to switch models.":"Preview works offline. Enable cloud mode to identify removals and returns.","muted"),
    trackingControls,tracking,metrics,frames,eventResult,pending);
+ // Background monitoring owns the single stream only after explicit consent.
+ const grinch=window.Grinch?.mount({section,cloud:health.mode==="cloud",getModel:()=>model.value,refresh:poll,
+   stopPreview:async()=>{stopImage();info=await api("/api/live-camera/stop",{})}});
  panel.append(section);syncButtons();poll();
  const timer=setInterval(poll,1000);
- return ()=>{mounted=false;clearInterval(timer);stopImage();showMode();api("/api/live-camera/tracking/stop",{}).catch(()=>{})};
+ return ()=>{
+   mounted=false;clearInterval(timer);stopImage();showMode();grinch?.dispose();
+   api(health.grinch?"/api/grinch/leave":"/api/live-camera/tracking/stop",{}).catch(()=>{})
+ };
 }
 function scan(){cameraCleanup=cameraPanel()}
 // Keep the review count visible without interrupting the live preview.
@@ -323,6 +332,10 @@ function showMode(model=health.model){
 }
 async function loadState(){
  const [next,mode]=await Promise.all([api("/api/state"),api("/health")]);
+ // Keep the regular wardrobe usable even if the optional panel cannot load.
+ if(mode.grinch&&!window.Grinch){
+   try{await import("/static/grinch.js")}catch{msg("Grinch controls unavailable. Reload to try again.")}
+ }
  health=mode;setState(next);showMode()
 }
 async function refresh(){await loadState();render()}

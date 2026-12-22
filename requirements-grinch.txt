@@ -1,0 +1,4 @@
+# Optional local CPU detector. Install in a separate environment for Grinch mode.
+-r requirements.txt
+numpy==2.5.5
+opencv-python-headless==5.1.0.95

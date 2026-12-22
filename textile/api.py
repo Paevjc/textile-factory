@@ -15,7 +15,8 @@ from .flats import illustration
 from .schemas import Category, TrackingStart, TrackingResolution
 from .models import Astra, MODEL
 from .demo import scenario, load_approved_shirts
-from .tracking import LiveTracker
+from .grinch.monitor import GrinchTracker
+from .grinch.routes import grinch_router
 from .camera import CameraManager, CameraConnection, CameraSnapshot, CameraError
 from .motion import motion_router, LOCAL, can_manage
 
@@ -40,7 +41,9 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
                 return JSONResponse({"detail":"local access only"},status_code=403)
             return await call_next(request)
     live=CameraManager(camera_transport)
-    tracker=LiveTracker(live,w)
+    # Grinch sessions share the existing camera and tracking budget.
+    tracker=GrinchTracker(live,w)
+    app.include_router(grinch_router(tracker))
     app.state.live_tracker=tracker
     app.state.live_camera=live
     app.state.wardrobe=w
@@ -58,7 +61,7 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     @app.get("/")
     def index(): return FileResponse(static/"index.html")
     @app.get("/health")
-    def health(): return {"status":"ok","mode":"cloud" if w.model else "offline","model":getattr(w.model,"model",MODEL) if w.model else None,"auto_confidence":w.threshold,"track_confidence":w.track_threshold,"track_limit":w.track_limit}
+    def health(): return {"status":"ok","grinch":True,"mode":"cloud" if w.model else "offline","model":getattr(w.model,"model",MODEL) if w.model else None,"auto_confidence":w.threshold,"track_confidence":w.track_threshold,"track_limit":w.track_limit}
     @app.get("/api/state")
     def state(): return w.state()
     @app.post("/api/areas")
@@ -113,26 +116,37 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
 
     @app.get("/api/live-camera/tracking")
     async def tracking_status(): return JSONResponse(tracker.status(),headers={"Cache-Control":"no-store"})
+
+    def check_monitor(request):
+        # Existing camera controls must not bypass the local Grinch console.
+        if (tracker.starting or tracker.armed or tracker.feed) and not can_manage(request):
+            raise HTTPException(403,"Manage monitoring from the local console")
     @app.post("/api/live-camera/tracking/start")
     async def tracking_start(request:Request,config:TrackingStart | None=None):
         # Local console only; do not let a cross-site request arm paid monitoring.
         if not can_manage(request): raise HTTPException(403,"Start tracking from the local console")
         return tracker.start(config.model if config else None)
     @app.post("/api/live-camera/tracking/reviews/{event_id}")
-    def tracking_review(event_id:UUID,choice:TrackingResolution,request:Request):
+    async def tracking_review(event_id:UUID,choice:TrackingResolution,request:Request):
         """Only the local console can confirm a camera suggestion."""
         if not can_manage(request): raise HTTPException(403,"Confirm changes from the local console")
         gid=str(choice.garment_id) if choice.garment_id else None
-        return w.resolve_tracking(str(event_id),choice.action,gid)
+        result=await run_in_threadpool(w.resolve_tracking,str(event_id),choice.action,gid)
+        # Only a committed removal can release a pending hand alert.
+        await tracker.resolved(str(event_id))
+        return result
     @app.post("/api/live-camera/tracking/stop")
-    async def tracking_stop(): return tracker.stop()
+    async def tracking_stop(request:Request):
+        check_monitor(request)
+        return tracker.stop()
     @app.get("/api/live-camera/tracking/frame/{event_id}/{index}")
     async def tracking_frame(event_id:UUID,index:int):
         if str(event_id)!=tracker.event_id or not 0<=index<len(tracker.frames): raise HTTPException(404,"Frame expired")
         return Response(tracker.frames[index],media_type="image/jpeg",headers={"Cache-Control":"no-store","Cross-Origin-Resource-Policy":"same-origin"})
 
     @app.get("/api/live-camera/test-frame")
-    async def test_frame():
+    async def test_frame(request:Request):
+        check_monitor(request)
         return Response(live.preview_frame().image,media_type="image/jpeg",headers={"Cache-Control":"no-store"})
 
     @app.post("/api/removal-test")
@@ -145,7 +159,8 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         except Exception: raise HTTPException(502,"Test analysis failed; check model configuration and retry") from None
 
     @app.post("/api/live-camera/connect")
-    async def live_connect(config:CameraConnection):
+    async def live_connect(config:CameraConnection,request:Request):
+        check_monitor(request)
         if tracker.processing: raise CameraError("Wait for current tracking event.",409)
         tracker.stop()
         def check_area():
@@ -157,12 +172,14 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         return await live.connect(config.ip,config.area_id)
 
     @app.post("/api/live-camera/stop")
-    async def live_stop():
+    async def live_stop(request:Request):
+        check_monitor(request)
         tracker.stop()
         return live.stop()
 
     @app.post("/api/live-camera/disconnect")
-    async def live_disconnect():
+    async def live_disconnect(request:Request):
+        check_monitor(request)
         tracker.stop()
         return live.disconnect()
 
