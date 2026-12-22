@@ -17,6 +17,14 @@ Open http://127.0.0.1:8000. In **Scan**, run the synthetic **setup** scenario (e
 
 Run tests: `python -m unittest discover -s tests -v`. Run the simulated frontend camera smoke test with Node.js: `node tests/frontend_camera.cjs`.
 
+## Add clothes and teach the wardrobe
+
+Use **+ Add clothes** for a single front-facing image (JPEG, PNG or WebP, up to 6 MB and 16 megapixels). Lay the garment flat on a plain contrasting surface with a clear border. Adjust background removal to check the cutout; zero keeps the full frame. Choose the category and where you store it. Preview is local and unsaved. Saving keeps a resized photo and a transparent illustration separately. The local filter simplifies colours and adds outlines and texture; it cannot reconstruct missing fabric or reliably separate clutter. Empty outfit slots show examples until populated. Save a look with an available top and bottom, plus an optional jacket.
+
+In **Scan**, compare the same rail or shelf from a fixed position. Offline mode compares first/last frames or the previous same-area scan with the latest snapshot. It proposes up to three nearby colour histograms from that area's front photos and confirmed examples. For a clear change it compares the earlier crop; otherwise it uses the latest frame. Lighting changes, camera motion, similar fabrics and multiple items can confuse the ranking. The shortlist alone never changes availability.
+
+In **Review**, compare the first image to the candidates and select the actual item. Check **Learn this view** only if that first image isolates it, then confirm its status. This saves a labelled example for future comparisons, without updating neural-network weights. Skip learning on cluttered scenes. When cloud mode is explicitly enabled, scans can also send the two most recent confirmed views per garment alongside its photographic reference. See [goal.txt](goal.txt) for evaluation goals.
+
 ## Cloud vision (primary architecture)
 
 The product specification prioritizes cloud-based GPT-6.3 Astra for vision and outfit ranking. The earlier offline design is retained only as a development mode and optional future deployment strategy. No cloud request is made by default. Cloud mode explicitly sends selected captures, prior frames, relevant garment reference crops and unresolved sighting context to the OpenAI Responses API. The application requests `store:false`; this is not a guarantee of zero provider retention. Keep the camera aimed strictly at the wardrobe. No credentials, private photos, database or trained weights belong in Git.
@@ -46,7 +54,7 @@ The API uses GPT-6.3 Astra via structured Responses API output, then validates r
 2. Once connected, read the camera's IPv4 address in Serial Monitor. Check its camera web page, then stop/close the other viewer before connecting Textile Factory.
 3. Start this application normally on loopback (`python -m textile`). The Python host and device need to be on the same trusted LAN. The backend initiates the camera connection, so you do not need to expose FastAPI on the LAN or change the default bind address.
 4. Open **Scan → Live wardrobe camera**. Enter only the camera's private IPv4 address (no scheme, port, path or credentials), choose a camera-visible storage area, and click **Connect & preview**.
-5. Click **Capture & process** once to send a snapshot through inventory analysis. In offline mode it becomes a manual review; in cloud mode only that explicitly captured image is sent for analysis. Use **Open review** to inspect the result. Stop preview or disconnect when finished.
+5. Click **Capture & process** once to send a snapshot through inventory analysis. In offline mode it becomes a manual review; cloud mode sends the selected snapshot and reference context described above. Use **Open review** to inspect the result. Stop preview or disconnect when finished.
 
 The integration proxies the standard camera JPEG endpoint (port 80, `/capture`) and MJPEG endpoint (port 81, `/stream`). It keeps the latest fresh live frame in memory, discards it when preview ends, and uses it for manual capture rather than opening a competing camera request. Only one camera/viewer is supported. IP settings are runtime-only; no camera images or IP addresses are committed or saved by preview. No continuous cloud inference or automatic motion-triggered analysis is enabled. Live hardware verification is still required.
 

@@ -53,6 +53,7 @@ class Area(Strict):
     visible: bool = False
 
 class Resolution(Strict):
+    learn: bool = False
     action: Literal["add","present","remove","dismiss"]
     garment_id: str | None = None
     category: Category | None = None

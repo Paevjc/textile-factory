@@ -1,0 +1,24 @@
+Textile Factory — one photo per garment
+
+Make getting dressed the main screen. Keep the quiet, three-part outfit
+builder from concept C: optional layer, top and bottom. Let a person choose,
+shuffle and save clothes without entering inventory codes.
+
+Add clothes with one front photo. Cut away the background and render a
+consistent illustration for browsing. Preserve a separate photographic
+reference for matching. Never require side, hanging or folded setup photos.
+
+Use consented scans of a rail or shelf to compare before and after views.
+Rank likely identities from the front reference and confirmed examples of
+the same item. Ask for a quick correction when uncertain. Learn from the
+confirmed visible garment only, never from predictions or an empty space.
+Similar items can remain unresolved. Absence alone does not prove removal.
+Putting away, taking out, planning and actually wearing are separate events.
+
+Keep wardrobe images, personal data and credentials out of Git. Keep live
+preview local and cloud analysis opt-in. No silent uploads or model training.
+
+Evaluate on held-out hanging and folded sequences, including similar colours,
+occlusion and empty hangers. Track top-three recall, incorrect removals,
+corrections per outfit and additional photos required. Compare against
+front-only matching before enabling any automatic decisions.

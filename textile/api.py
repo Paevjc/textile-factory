@@ -3,13 +3,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 from fastapi import FastAPI, File, Form, UploadFile, Request, Header, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from PIL import UnidentifiedImageError, Image
 from starlette.concurrency import run_in_threadpool
 from .schemas import Area, Resolution, PutAway, Favorite, Plan, Wear, Suggestion, now, timestamp
-from .service import Wardrobe, MAX_BYTES
+from .service import Wardrobe, MAX_BYTES, jpeg
+from .flats import illustration
+from .schemas import Category
 from .models import Astra, MODEL
 from .demo import scenario
 from .camera import CameraManager, CameraConnection, CameraSnapshot, CameraError
@@ -45,6 +47,14 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     def state(): return w.state()
     @app.post("/api/areas")
     def create_area(a:Area): return {"id":w.add_area(a)}
+    @app.post("/api/garments/preview")
+    def preview(photo:UploadFile, tolerance:int=Form(38,ge=0,le=180)):
+        art,swatch=illustration(jpeg(photo.file.read(MAX_BYTES+1)),tolerance)
+        return Response(art,media_type="image/png",headers={"X-Swatch":swatch,"Cache-Control":"no-store"})
+    @app.post("/api/garments")
+    def enroll(photo:UploadFile, category:Category=Form(...), area_id:str=Form(...),
+               color:str=Form("",max_length=50), tolerance:int=Form(38,ge=0,le=180)):
+        return {"id":w.enroll(photo.file.read(MAX_BYTES+1),category,color,area_id,tolerance)}
     @app.post("/api/captures")
     async def captures(capture_id:UUID=Form(...),area_id:str=Form(...),source:str=Form(...),
                        captured_at:str=Form(...),files:list[UploadFile]=File(...)):

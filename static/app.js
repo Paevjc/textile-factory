@@ -3,7 +3,10 @@
 const $=s=>document.querySelector(s), panel=$("#panel");
 const E=(tag,text="",cls="")=>{const n=document.createElement(tag); n.textContent=text;n.className=cls;return n};
 function newUuid(){const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join("-")}
-let state,health,tab="catalog",selectedTop="",bottom="",layer="",currentSuggestion=null;
+ let state,health,tab="outfit",currentSuggestion=null;
+ const slots=[["Layers",new Set(["jacket"])],["Tops",new Set(["shirt","t-shirt","polo","sweater"])],["Bottoms",new Set(["trousers","jeans","shorts"])]];
+ const look=[undefined,undefined,undefined];
+ let cleanupUpload;
 let cameraCleanup=null,cameraAddress="",cameraArea="rail";
 const tops=new Set(["shirt","t-shirt","polo","sweater"]),bottoms=new Set(["trousers","jeans","shorts"]);
 const msg=(text,ok=false)=>{const n=$("#message");n.textContent=text;n.className=ok?"success":""};
@@ -20,7 +23,7 @@ const garments=()=>state.garments, garment=id=>garments().find(g=>g.id===id), na
 const byArea=id=>state.areas.find(a=>a.id===id)?.name||"Unknown area";
 const areaSelect=()=>select(state.areas.map(a=>[a.id,a.name]),"rail");
 const idSelect=arr=>arr.map(g=>[g.id,name(g)]);
-function photo(g){const a=E("article");if(g?.ref){const im=E("img");im.src="/"+g.ref;im.alt=name(g);a.append(im)}a.append(E("h3",name(g)),E("p",g?.availability||"",g?.availability==="available"?"ok":"warn"));return a}
+ function photo(g,real=false){const a=E("article");if(g?.ref){const im=E("img");im.src="/"+(real?g.ref:g.art||g.ref);im.alt=name(g);im.loading="lazy";a.append(im)}a.append(E("h3",name(g)),E("p",g?.availability||"",g?.availability==="available"?"ok":"warn"));if(g?.learned)a.append(E("small",`${g.learned} confirmed views`));return a}
 function preview(ids){const grid=E("div","","preview");ids.filter(Boolean).forEach(id=>grid.append(photo(garment(id))));return grid}
 const localDate=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
 function catalog(){panel.append(E("h2","Wardrobe catalog"));const grid=E("div","","grid");
@@ -94,19 +97,133 @@ function cameraPanel(){
  const timer=setInterval(poll,1500);
  cameraCleanup=()=>{mounted=false;clearInterval(timer);stopImage()};
 }
-function scan(){cameraPanel();panel.append(E("h2","Scan a storage area"),E("p",health.mode==="cloud"?"Selected photos will be sent to the cloud vision model.":"Offline mode stores images for manual review; it does not infer garments."));
+ function scan(){cameraPanel();panel.append(E("h2","Scan a storage area"),E("p",health.mode==="cloud"?"Selected photos and confirmed examples will be sent to the cloud vision model.":"Local colour matching suggests possibilities for review. Keep the camera still and compare before and after views."));
  const area=areaSelect(),files=input("file");files.accept="image/jpeg,image/png,image/webp";files.multiple=true;const source=select([["phone","Phone scan"],["setup","Setup photos"]],"phone");const row=E("div","","row");
  let capture=null;files.onchange=()=>capture=null;area.onchange=source.onchange=()=>capture=null;
  row.append(label("Area",area),label("Source",source),label("1–4 ordered photos",files),button("Process photos",async()=>{if(!files.files.length)throw Error("Choose photos");if(!capture)capture={id:newUuid(),at:new Date().toISOString()};const f=new FormData();f.append("capture_id",capture.id);f.append("captured_at",capture.at);f.append("area_id",area.value);f.append("source",source.value);for(const file of files.files)f.append("files",file);await api("/api/captures",f);capture=null;tab="reviews"},"primary"));panel.append(row);
  if(health.mode==="offline"){panel.append(E("h3","Synthetic demonstration"),E("p","Scripted events for testing the workflow, not AI predictions.","muted"));const d=E("div","","row");for(const step of ["setup","rescan","remove","empty-hanger","return","ambiguous"])d.append(button(step,()=>api("/api/demo/"+step,{})));panel.append(d)}}
 function reviews(){panel.append(E("h2","In-app confirmations"));if(!state.reviews.length)panel.append(E("p","No unresolved sightings."));
  for(const r of state.reviews){const p=r.proposal,a=E("article");if(r.ref){let im=E("img");im.src="/"+r.ref;im.style.maxWidth="180px";im.alt="Sighting";a.append(im)}
- a.append(E("h3",p.count===null?p.action:(p.count+" of "+p.candidates.length+" similar garments visible")),E("p",p.reason),E("p","Confidence: "+p.confidence.toFixed(2),"muted"));
- const candidates=[...new Set([p.garment_id,...p.candidates].filter(Boolean))];a.append(preview(candidates));
+  if(r.latest&&r.latest!==r.ref){const latest=E("img");latest.src="/"+r.latest;latest.alt="Latest frame";latest.style.maxWidth="180px";a.append(label("Latest frame",latest))}
+  a.append(E("h3",p.count===null?"Check this sighting":(p.count+" of "+p.candidates.length+" similar garments visible")),E("p",p.reason));
+  const candidates=[...new Set([p.garment_id,...p.candidates].filter(Boolean))];
  const g=select(idSelect(garments()),p.garment_id||candidates[0]||"");const cat=select(["shirt","t-shirt","polo","trousers","jeans","shorts","jacket","sweater","other"].map(x=>[x,x]),p.category||"");const color=input("text",p.color||""),pattern=input("text",p.pattern||"");
- const row=E("div","","row");row.append(label("Existing item",g),button("Confirm in storage",()=>api("/api/reviews/"+r.id,{action:"present",garment_id:g.value})),button("Confirm removed",()=>api("/api/reviews/"+r.id,{action:"remove",garment_id:g.value})),label("Category",cat),label("Colour",color),label("Pattern",pattern),button("Add as new",()=>api("/api/reviews/"+r.id,{action:"add",category:cat.value,color:color.value,pattern:pattern.value})),button("Dismiss",()=>api("/api/reviews/"+r.id,{action:"dismiss"})));a.append(row);panel.append(a)}}
-function outfit(){panel.append(E("h2","Outfit builder"));const t=select(idSelect(garments().filter(g=>tops.has(g.category))),selectedTop),b=select(idSelect(garments().filter(g=>bottoms.has(g.category))),bottom),l=select(idSelect(garments().filter(g=>g.category==="jacket")),layer,"No jacket"),n=input("text");const update=()=>{selectedTop=t.value;bottom=b.value;layer=l.value;view.replaceChildren(preview([selectedTop,bottom,layer]))};const view=E("div");[t,b,l].forEach(x=>x.onchange=update);update();const row=E("div","","row");row.append(label("Top",t),label("Bottom",b),label("Layer",l),label("Save name",n),button("Save favorite",()=>api("/api/favorites",{name:n.value,garment_ids:[selectedTop,bottom,layer].filter(Boolean)}),"primary"));panel.append(row,view);
- const occasion=input("text","casual");panel.append(E("h3","Recommend from available wardrobe"),label("Occasion",occasion),button("Generate",async()=>{const r=await api("/api/recommend",{occasion:occasion.value});if(!r.outfits.length)throw Error("No available top and bottom");tab="today"}))}
+  const choices=E("div","","preview"), learn=input("checkbox");
+  for(const id of candidates){
+   const card=photo(garment(id),true);
+   card.append(action("Select",()=>{g.value=id;g.onchange()}));choices.append(card)
+  }
+  g.onchange=()=>{learn.checked=false;[...choices.children].forEach((el,j)=>el.classList.toggle("chosen",candidates[j]===g.value))};
+  g.onchange();a.append(choices);
+  const confirm=action=>api("/api/reviews/"+r.id,{action,garment_id:g.value,learn:learn.checked});
+  const row=E("div","","row");row.append(label("Existing item",g));
+  if(p.action!=="count"&&p.evidence!=="absence")row.append(label("Learn this view (only if the first image clearly shows this item alone)",learn));
+  row.append(button("Confirm in storage",()=>confirm("present")),button("Confirm removed",()=>confirm("remove")),button("Dismiss",()=>api("/api/reviews/"+r.id,{action:"dismiss"})));
+  const more=E("details"),fields=E("div","","row");
+  fields.append(label("Category",cat),label("Colour",color),label("Pattern",pattern),button("Add as new",()=>api("/api/reviews/"+r.id,{action:"add",category:cat.value,color:color.value,pattern:pattern.value})));
+  more.append(E("summary","Register a new item from this sighting"),fields);a.append(row,more);panel.append(a)}}
+
+ function action(text,fn,cls=""){
+  const node=E("button",text,cls);node.type="button";node.onclick=fn;return node
+ }
+ function enroll(initial="shirt"){
+  tab="add";render();
+  const form=E("div","","enroll"),fields=E("div"),photo=input("file"),area=areaSelect(),colour=input("text");
+  photo.accept="image/jpeg,image/png,image/webp";
+  colour.placeholder="Optional colour name";colour.maxLength=50;
+  const category=select([...slots.flatMap(([,types])=>[...types]),"other"].map(x=>[x,x]),initial);
+  const tolerance=input("range","38");tolerance.min="0";tolerance.max="180";
+  const art=E("img"),hint=E("p","One front photo · JPEG, PNG or WebP, up to 6 MB"),stage=E("div","","stage");
+  art.alt="Illustrated garment preview";art.hidden=true;stage.append(art,hint);
+  let url,version=0;
+  cleanupUpload=()=>{version++;if(url)URL.revokeObjectURL(url)};
+  function data(){
+   const f=new FormData();f.append("photo",photo.files[0]);f.append("tolerance",tolerance.value);
+   f.append("category",category.value);f.append("area_id",area.value);f.append("color",colour.value);return f
+  }
+  async function draw(){
+   const ticket=++version;save.disabled=true;art.hidden=true;
+   if(!photo.files.length){hint.textContent="Choose a front photo";return}
+   if(photo.files[0].size>6*1024*1024){hint.textContent="Choose a photo under 6 MB";return}
+   hint.textContent="Tracing the silhouette…";
+   try{
+    const res=await fetch("/api/garments/preview",{method:"POST",body:data()});
+    if(!res.ok)throw Error((await res.json()).detail);
+    const blob=await res.blob();if(version!==ticket)return;
+    if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
+    art.src=url;art.hidden=false;hint.textContent="";save.disabled=false
+   }catch(e){if(version===ticket)hint.textContent=e.message}
+  }
+  const save=action("Add to wardrobe",async()=>{
+   const ticket=version,kind=category.value;save.disabled=true;
+   try{
+    const item=await api("/api/garments",data());
+    if(version===ticket){
+     const index=slots.findIndex(([,k])=>k.has(kind));
+     if(index>=0)look[index]=item.id;
+     tab=index<0?"catalog":"outfit"
+    }
+    await refresh();msg("Added to your wardrobe.",true)
+   }catch(e){msg(e.message);save.disabled=false}
+  },"primary");
+  save.disabled=true;photo.onchange=tolerance.onchange=draw;
+  tolerance.oninput=()=>{version++;save.disabled=true};
+  fields.append(E("h2","Add clothes"),E("p","Lay one garment flat on a contrasting plain background. Leave space around all edges. No side photo needed."),
+   label("Front photo",photo),label("Background removal · 0 keeps the whole frame",tolerance),
+   label("Type",category),label("Colour",colour),label("Where will you store it?",area),
+   E("p","The illustration is for display. A resized front photo stays on this device for matching. Cloud scans also share references when enabled.","muted"),
+   save,action("Cancel",()=>{tab="outfit";render()}));
+  form.append(stage,fields);panel.append(form)
+ }
+ function outfit(){
+  panel.append(E("h2","Put a look together.","headline"));
+  const rack=E("div","","rack"),controls=E("div","","actions"),n=input("text"),occasion=input("text","casual");
+  const choices=slots.map(([,types],i)=>{
+   const ids=garments().filter(g=>types.has(g.category)&&g.availability==="available").map(g=>g.id);
+   if(i===0)ids.push("");
+   if(!ids.includes(look[i]))look[i]=ids[0];
+   return ids
+  });
+  const save=button("Save favorite",()=>api("/api/favorites",{name:n.value.trim()||"Look "+(state.favorites.length+1),garment_ids:look.filter(Boolean)}),"primary");
+  function update(){
+   rack.replaceChildren();
+   slots.forEach(([title,types],i)=>{
+    const ids=choices[i],g=garment(look[i]),slot=E("section"),strip=E("div","","strip"),palette=E("div","","palette");
+    const arrow=dir=>{
+     const b=action(dir<0?"‹":"›",()=>{look[i]=ids[(ids.indexOf(look[i])+dir+ids.length)%ids.length];update();rack.children[i].querySelector(dir<0?".prev":".next").focus({preventScroll:true})},dir<0?"prev":"next");
+     b.setAttribute("aria-label",(dir<0?"Previous ":"Next ")+title);b.disabled=ids.length<2;return b
+    };
+    const emptyLayer=i===0&&!g&&garments().length>0;
+    const image=emptyLayer?E("span","No layer","blank"):E("img");
+    if(!emptyLayer){
+     image.alt=g?name(g):"Example "+title;
+     image.src=g?.ref?"/"+(g.art||g.ref):`/static/examples.svg#slot${i}`;
+     if(!g)image.className="sample"
+    }
+    strip.append(arrow(-1),image,arrow(1));
+    for(const id of ids){
+     if(!id&&ids.length===1)continue;
+     const item=garment(id),dot=action("",()=>{look[i]=id;update();rack.children[i].querySelector('[aria-pressed=true]').focus({preventScroll:true})},"dot");
+     dot.title=item?name(item):"No layer";dot.setAttribute("aria-label",dot.title);
+     dot.setAttribute("aria-pressed",String(id===look[i]));
+     const swatch=E("span",item?"":"−");
+     swatch.style.backgroundColor=item?.swatch||item?.color||"transparent";
+     dot.append(swatch);palette.append(dot)
+    }
+    slot.append(E("small",title),strip);
+    if(g)slot.append(E("h3",g.category),E("p",[g.color,g.pattern].filter(x=>x!=="unknown").join(" · "),"muted"));
+    else slot.append(action("+ Add "+["layer","top","bottom"][i],()=>enroll([...types][0]),"add-slot"),E("p",i===0?"Optional layer":"No available "+title.toLowerCase(),"muted"));
+    slot.append(palette);rack.append(slot)
+   });
+   save.disabled=!look[1]||!look[2]
+  }
+  update();n.placeholder="Name this look";n.setAttribute("aria-label","Favorite name");
+  const shuffle=action("↻ Shuffle",()=>{choices.forEach((ids,i)=>{if(ids.length>1)look[i]=ids[(ids.indexOf(look[i])+1+Math.floor(Math.random()*(ids.length-1)))%ids.length]});update()});
+  shuffle.disabled=!choices.some(ids=>ids.length>1);
+  controls.append(shuffle,n,save);
+  const recommend=E("details");recommend.append(E("summary","Recommend from available wardrobe"),label("Occasion",occasion),button("Generate",async()=>{const r=await api("/api/recommend",{occasion:occasion.value});if(!r.outfits.length)throw Error("No available top and bottom");tab="today"}));
+  panel.append(rack,controls,recommend)
+ }
 function today(){panel.append(E("h2","Today's outfit"),E("p","Only confirmed outfits enter history. You may correct a suggestion or add a folded item."));
  const s=select(state.suggestions.map(x=>[x.id,x.kind+" · "+new Date(x.selection_at).toLocaleString()]),currentSuggestion||"","Manual confirmation");const list=E("div","","row");let selectedReviews=[];
  function populate(){list.replaceChildren();const selected=state.suggestions.find(x=>x.id===s.value);const ids=new Set(selected?.ids||[]);for(const g of garments()){let c=input("checkbox");c.value=g.id;c.checked=ids.has(g.id);list.append(label(name(g),c))}selectedReviews=selected?.review_ids||[]}
@@ -116,8 +233,9 @@ function today(){panel.append(E("h2","Today's outfit"),E("p","Only confirmed out
 function planner(){panel.append(E("h2","Saved outfits and date planner"));for(const f of state.favorites){const a=E("article");a.append(E("h3",f.name),preview(f.ids));const day=input("date",localDate());a.append(label("Date",day),button("Schedule",()=>api("/api/plans",{date:day.value,favorite_id:f.id})));panel.append(a)}
  panel.append(E("h3","Planned outfits"));for(const p of state.plans){let a=E("article");a.append(E("h3",p.date),preview(p.ids),E("p","Availability reflects current inventory, not the planned date.","muted"));const t=select(idSelect(garments().filter(g=>tops.has(g.category))),p.ids.find(i=>tops.has(garment(i)?.category))),b=select(idSelect(garments().filter(g=>bottoms.has(g.category))),p.ids.find(i=>bottoms.has(garment(i)?.category))),l=select(idSelect(garments().filter(g=>g.category==="jacket")),p.ids.find(i=>garment(i)?.category==="jacket")||"","No jacket");a.append(t,b,l,button("Update this date only",()=>api("/api/plans",{date:p.date,favorite_id:p.favorite_id,garment_ids:[t.value,b.value,l.value].filter(Boolean)})));panel.append(a)}}
 function history(){panel.append(E("h2","Confirmed wear history"));for(const h of state.history){let a=E("article");a.append(E("h3",new Date(h.worn_at).toLocaleString()),preview(h.ids));panel.append(a)}if(!state.history.length)panel.append(E("p","No confirmed outfits yet."))}
-function render(){if(cameraCleanup){cameraCleanup();cameraCleanup=null}panel.replaceChildren();document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));({catalog,scan,reviews,outfit,today,planner,history})[tab]();}
-async function refresh(){[state,health]=await Promise.all([api("/api/state"),api("/health")]);$("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Offline demo";render()}
+ function render(){if(cleanupUpload){cleanupUpload();cleanupUpload=null}if(cameraCleanup){cameraCleanup();cameraCleanup=null}panel.replaceChildren();document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));if(tab!=="add")({catalog,scan,reviews,outfit,today,planner,history})[tab]();}
+ async function refresh(){[state,health]=await Promise.all([api("/api/state"),api("/health")]);$("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Local mode";render()}
+ $("#add").onclick=()=>{if(state){msg("");enroll()}};
 document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{if(!state){msg("The app is still loading. If this persists, refresh the page.");return}tab=b.dataset.tab;msg("");render()});
 refresh().catch(e=>{msg("Unable to load the wardrobe: "+e.message);panel.replaceChildren(E("p","Check the Python server and reload this page."));$("#mode").textContent="Connection error"});
 })();

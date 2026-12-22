@@ -20,7 +20,7 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
 (async()=>{
  const panel=new Element("section"),mode=new Element("span"),msg=new Element("div");
  const nav=["catalog","scan","reviews","outfit","today","planner","history"].map(tab=>{let el=new Element("button");el.dataset.tab=tab;return el});
- const nodes={"#panel":panel,"#mode":mode,"#message":msg},requests=[];
+  const nodes={"#panel":panel,"#mode":mode,"#message":msg,"#add":new Element("button")},requests=[];
  const state={areas:[{id:"rail",name:"Main rail",visible:1},{id:"drawer",name:"Drawer",visible:0}],garments:[],reviews:[],suggestions:[],favorites:[],plans:[],history:[]};
  let live={connected:false,area_id:null,streaming:false,frame_ready:false,error:null},timer;
  const context=vm.createContext({
@@ -42,7 +42,9 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  Object.defineProperty(context,"top",{value:{},configurable:false,writable:false});
  vm.runInContext(fs.readFileSync(path.join(__dirname,"../static/app.js"),"utf8"),context);
  await flush();
- assert.equal(mode.textContent,"Offline demo");
+  assert.equal(mode.textContent,"Local mode");
+  assert.equal(panel.children[0].textContent,"Put a look together.");
+  nav[0].onclick();
  assert.equal(panel.children[0].textContent,"Wardrobe catalog");
  nav[1].onclick();await flush();
  assert(byText(panel,"Live wardrobe camera"));

@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS areas(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEX
 CREATE TABLE IF NOT EXISTS garments(id TEXT PRIMARY KEY,category TEXT NOT NULL,color TEXT NOT NULL,pattern TEXT NOT NULL,
  availability TEXT NOT NULL,area_id TEXT REFERENCES areas(id),last_area_id TEXT REFERENCES areas(id),
  last_seen TEXT,updated_at TEXT NOT NULL,ref TEXT);
+CREATE TABLE IF NOT EXISTS illustrations(garment_id TEXT PRIMARY KEY REFERENCES garments(id),art TEXT,swatch TEXT);
+CREATE TABLE IF NOT EXISTS examples(garment_id TEXT REFERENCES garments(id),ref TEXT,features TEXT,
+ created_at TEXT,kind TEXT,PRIMARY KEY(garment_id,ref));
 CREATE TABLE IF NOT EXISTS captures(id TEXT PRIMARY KEY,area_id TEXT NOT NULL REFERENCES areas(id),source TEXT NOT NULL,
  captured_at TEXT NOT NULL,digest TEXT NOT NULL,frames TEXT NOT NULL,status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,capture_id TEXT,garment_id TEXT,action TEXT NOT NULL,occurred_at TEXT NOT NULL,reason TEXT NOT NULL);
