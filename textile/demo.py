@@ -1,9 +1,18 @@
 """Synthetic scenario harness. Never represents real image inference."""
 import io
 from datetime import datetime, timezone
+from pathlib import Path
 from PIL import Image,ImageDraw
 from .schemas import Proposal
 from .service import uid
+
+TEST_SHIRTS = (
+    ("plaid.png", "Charcoal plaid"),
+    ("plain-white.png", "Plain white"),
+    ("slate-eyelets.png", "Slate with collar eyelets"),
+    ("olive-short-sleeve.png", "Olive short-sleeve"),
+    ("white-printed-sleeves.png", "White with printed sleeves"),
+)
 
 def drawing(category,color,logo=False):
     im=Image.new("RGB",(360,360),"#ded9d0"); d=ImageDraw.Draw(im)
@@ -23,7 +32,13 @@ def scenario(w,step):
     if w.model is not None: raise ValueError("demo scenarios disabled in cloud mode")
     with w.lock:
         gs=w.state()["garments"]
-        if step=="setup":
+        if step=="test-shirts":
+            if gs: raise ValueError("Test shirts require an empty demo catalog")
+            folder=Path(__file__).resolve().parents[1]/"static"/"fixtures"/"shirts"
+            fixtures=[((folder/file).read_bytes(),label) for file,label in TEST_SHIRTS]
+            for raw,label in fixtures:
+                w.enroll(raw,"shirt",label,"auto",18)
+        elif step=="setup":
             if gs: raise ValueError("setup requires empty demo catalog")
             for cat,col,pixel,logo,area in [("shirt","black","#343434",False,"rail"),("shirt","black","#343434",True,"rail"),
                     ("jacket","brown","#845838",False,"rail"),("t-shirt","white","#ffffff",False,"drawer"),("trousers","beige","#c9af81",False,"shelf")]:

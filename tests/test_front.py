@@ -54,6 +54,16 @@ class FrontPhoto(unittest.TestCase):
         self.assertEqual(self.client.get("/"+g["art"]).content, r.content)
         self.assertEqual(self.enroll(None).status_code, 400)
 
+    def test_five_synthetic_shirts_enroll_only_in_empty_catalog(self):
+        r=self.client.post("/api/demo/test-shirts")
+        self.assertEqual(r.status_code,200,r.text)
+        garments=r.json()["garments"]
+        self.assertEqual(len({g["ref"] for g in garments}),5)
+        self.assertTrue(all(g["category"]=="shirt" and g["art"] for g in garments))
+        self.assertEqual(self.client.get("/static/fixtures/shirts/plain-white.png").status_code,200)
+        self.assertEqual(self.client.post("/api/demo/test-shirts").status_code,400)
+        self.assertEqual(len(self.w.state()["garments"]),5)
+
     def test_no_location_needed_and_legacy_examples_still_match(self):
         red = self.enroll("red").json()["id"]
         result = self.client.post("/api/garments", data={"category":"shirt"},

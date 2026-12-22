@@ -365,7 +365,15 @@ function scan(){
  const files=input("file");files.accept="image/jpeg,image/png,image/webp";files.multiple=true;const row=E("div","","row");
  let capture=null;files.onchange=()=>capture=null;
  row.append(label("1–4 ordered photos",files),button("Process photos",async()=>{if(!files.files.length)throw Error("Choose photos");if(!capture)capture={id:newUuid(),at:new Date().toISOString()};const f=new FormData();f.append("capture_id",capture.id);f.append("captured_at",capture.at);f.append("source","phone");for(const file of files.files)f.append("files",file);await api("/api/captures",f);capture=null;tab="reviews"},"primary"));panel.append(row);
- if(health.mode==="offline"){panel.append(E("h3","Synthetic demonstration"),E("p","Scripted events for testing the workflow, not AI predictions.","muted"));const d=E("div","","row");for(const step of ["setup","rescan","remove","empty-hanger","return","ambiguous"])d.append(button(step,()=>api("/api/demo/"+step,{})));panel.append(d)}}
+ if(health.mode==="offline"){
+  panel.append(E("h3","Synthetic demonstration"),E("p","Scripted events for testing the workflow, not AI predictions.","muted"));
+  const d=E("div","","row");
+  for(const step of ["setup","rescan","remove","empty-hanger","return","ambiguous"])d.append(button(step,()=>api("/api/demo/"+step,{})));
+  const testShirts=button("Load test shirts",async()=>{await api("/api/demo/test-shirts",{});tab="catalog"});
+  testShirts.disabled=garments().length>0;
+  panel.append(d,testShirts,E("p","Load five fictional test shirts in an empty demo wardrobe.","muted"))
+ }
+}
 // Passive updates touch only the two labels. Keep forms and live video mounted.
 function showCounts({reviews,selections}){
  for(const button of nav){

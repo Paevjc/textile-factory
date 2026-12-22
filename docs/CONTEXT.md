@@ -18,6 +18,8 @@ Keep the two modes separate when recording results. The offline shortlist is a b
 
 ## Run the blind trial
 
+For a shareable demo, the [five fictional front images](../static/fixtures/shirts/) are in Git. Start the offline app with a separate, empty `TEXTILE_DATA_DIR` and select **Scan → Synthetic demonstration → Load test shirts** to enroll them. The white pair tests whether a model can distinguish a sleeve print from a plain shirt. You can also download the PNGs and enroll each with **Add clothes**. The images are illustrations, not physical side-view evidence.
+
 1. Follow the [local setup](../AGENTS.md#local-testing). Enroll each garment using only its front photo. Use a steady side view of the rack, or a view of a folded stack. Start live preview and open the [Removal test](http://127.0.0.1:8000/#removal-test).
 2. Choose a scenario. Click **Capture Before**. Perform one action. If possible, click **Capture During** while the garment is visibly being lifted. Then click **Capture After**.
 3. Click **Predict removed garment** before selecting the actual outcome. Results use readable garment names. Hover, focus or tap a candidate to see its front photo. The actual-outcome picker also shows a reference photo for the selected garment. Choose the garment that was removed, or **No garment removed**, then click **Score trial**. Use **New trial** to keep the session tally while clearing the frames.
