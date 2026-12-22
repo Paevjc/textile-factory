@@ -1,4 +1,12 @@
-# XIAO ESP32-S3 Sense capture client
+# XIAO ESP32-S3 Sense camera integration
+
+## Option A — Live preview (recommended)
+
+Use the official [Seeed camera streaming example](https://wiki.seeedstudio.com/xiao_esp32s3_camera_usage/#project-ii-video-streaming) for your camera and installed Arduino-ESP32 board package. Select XIAO ESP32S3, the correct XIAO camera pin map, PSRAM enabled and the actual USB serial port. Keep Wi-Fi provisioning details private and outside this repository. After upload, open Serial Monitor at 115200 baud and record the assigned IPv4 address. Confirm the camera web page works, then close it or stop the stream. The Textile Factory Scan tab connects to the standard `http://CAMERA_IP/capture` and `http://CAMERA_IP:81/stream` endpoints. Do not upload the periodic-push sketch when testing the live feed. No inbound connection to the PC is needed; use the default loopback backend.
+
+Start with JPEG at VGA or QVGA if needed. Use a trusted LAN, no port forwarding, and avoid leaving the unauthenticated camera web server exposed. Camera fit, OV3660 sensor behavior, stream stability and hardware temperature must be checked on the physical device.
+
+## Option B — Periodic push reference (not a live stream)
 
 1. Connect the Sense camera extension and Wi-Fi antenna. Use a data-capable USB cable.
 2. In Arduino IDE install the Espressif ESP32 board package, select XIAO ESP32S3 and enable PSRAM. Verify the camera board/pin mapping against the [Seeed camera guide](https://wiki.seeedstudio.com/xiao_esp32s3_camera_usage/).

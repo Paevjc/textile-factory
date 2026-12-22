@@ -15,7 +15,7 @@ python -m textile
 
 Open http://127.0.0.1:8000. In **Scan**, run the synthetic **setup** scenario (empty catalog only); then try rescan, remove, empty-hanger, return, and ambiguous. Browse the catalog, confirm an outfit, save a favorite and schedule it. The synthetic scenarios supply scripted model proposals, **not image detection**. Actual photos uploaded offline are queued for manual review. API docs: http://127.0.0.1:8000/docs.
 
-Run tests: `python -m unittest discover -s tests -v`.
+Run tests: `python -m unittest discover -s tests -v`. Run the simulated frontend camera smoke test with Node.js: `node tests/frontend_camera.cjs`.
 
 ## Cloud vision (primary architecture)
 
@@ -40,9 +40,19 @@ python -m textile
 
 The API uses GPT-6.3 Astra via structured Responses API output, then validates references, evidence, confidence, timestamps, and destination area before mutation. Actual model access, accuracy, latency and cost require testing with an authorized account. Confidence is not a calibrated probability. The model receives catalog records for both available and out garments; this baseline caps context at 40 garments and 20 pending questions. A request beyond the cap fails rather than silently excluding identities. Recommendation ranks prevalidated candidates; invalid or unavailable selections cannot be returned.
 
-## ESP32 camera
+## ESP32 live camera
 
-See [firmware setup](firmware/README.md). Start with phone photos before attaching the XIAO. The firmware is a reference integration, not yet compiled or tested on the physical board. Periodic capture is an intentionally simple baseline; it can incur cloud costs and miss brief events. Do not enable unattended cloud capture before evaluating a trigger and cost budget.
+1. Flash Seeed's official [CameraWebServer / Video Streaming example](https://wiki.seeedstudio.com/xiao_esp32s3_camera_usage/#project-ii-video-streaming), with the XIAO ESP32-S3 Sense camera pin map and PSRAM enabled. Configure Wi-Fi privately in your local (untracked) Arduino sketch, not this repository.
+2. Once connected, read the camera's IPv4 address in Serial Monitor. Check its camera web page, then stop/close the other viewer before connecting Textile Factory.
+3. Start this application normally on loopback (`python -m textile`). The Python host and device need to be on the same trusted LAN. The backend initiates the camera connection, so you do not need to expose FastAPI on the LAN or change the default bind address.
+4. Open **Scan → Live wardrobe camera**. Enter only the camera's private IPv4 address (no scheme, port, path or credentials), choose a camera-visible storage area, and click **Connect & preview**.
+5. Click **Capture & process** once to send a snapshot through inventory analysis. In offline mode it becomes a manual review; in cloud mode only that explicitly captured image is sent for analysis. Use **Open review** to inspect the result. Stop preview or disconnect when finished.
+
+The integration proxies the standard camera JPEG endpoint (port 80, `/capture`) and MJPEG endpoint (port 81, `/stream`). It keeps the latest fresh live frame in memory, discards it when preview ends, and uses it for manual capture rather than opening a competing camera request. Only one camera/viewer is supported. IP settings are runtime-only; no camera images or IP addresses are committed or saved by preview. No continuous cloud inference or automatic motion-triggered analysis is enabled. Live hardware verification is still required.
+
+**Safety:** keep the camera on a trusted private LAN and do not port-forward its HTTP service. The baseline has no authentication/TLS, so it is not suitable for an untrusted network. The backend permits literal RFC1918 IPv4 addresses and fixed camera paths/ports only, without web proxies or redirects. This limits but does not eliminate private-network request risk if the app is exposed. Stop other camera viewers; start with VGA or QVGA JPEG if buffering or Wi-Fi instability occurs.
+
+The prior `firmware/wardrobe_camera/wardrobe_camera.ino` sketch is a separate reference for periodic **push** capture, not the live-stream firmware. See [firmware setup](firmware/README.md) for both options. Do not enable unattended cloud capture before evaluating a trigger and cost budget.
 
 ## Project layout
 

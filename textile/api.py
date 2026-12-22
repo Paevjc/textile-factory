@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 from fastapi import FastAPI, File, Form, UploadFile, Request, Header, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from PIL import UnidentifiedImageError, Image
 from starlette.concurrency import run_in_threadpool
@@ -11,8 +12,9 @@ from .schemas import Area, Resolution, PutAway, Favorite, Plan, Wear, Suggestion
 from .service import Wardrobe, MAX_BYTES
 from .models import Astra, MODEL
 from .demo import scenario
+from .camera import CameraManager, CameraConnection, CameraSnapshot, CameraError
 
-def create_app(root=None, model=None, threshold=None):
+def create_app(root=None, model=None, threshold=None, camera_transport=None):
     if model is None and os.environ.get("TEXTILE_MODE","offline")=="cloud":
         model=Astra()
     if threshold is None and os.environ.get("TEXTILE_AUTO_CONFIDENCE"):
@@ -20,7 +22,9 @@ def create_app(root=None, model=None, threshold=None):
     w=Wardrobe(root or os.environ.get("TEXTILE_DATA_DIR","data"),model,threshold)
     # Single-worker prototype: interrupted requests are retryable after restart.
     with w.store.tx() as c: c.execute("UPDATE captures SET status='failed' WHERE status='processing'")
-    app=FastAPI(title="Textile Factory",version="0.1.0")
+    app=FastAPI(title="Textile Factory",version="0.2.0")
+    live=CameraManager(camera_transport)
+    app.state.live_camera=live
     app.state.wardrobe=w
     static=Path(__file__).resolve().parents[1]/"static"
     app.mount("/static",StaticFiles(directory=static),name="static")
@@ -30,6 +34,9 @@ def create_app(root=None, model=None, threshold=None):
     @app.exception_handler(Image.DecompressionBombError)
     async def invalid(_request,exc):
         return JSONResponse({"detail":str(exc)[:200]},status_code=400)
+    @app.exception_handler(CameraError)
+    async def camera_error(_request,exc):
+        return JSONResponse({"detail":str(exc)},status_code=exc.status)
     @app.get("/")
     def index(): return FileResponse(static/"index.html")
     @app.get("/health")
@@ -55,13 +62,71 @@ def create_app(root=None, model=None, threshold=None):
             raw.extend(chunk)
             if len(raw)>MAX_BYTES: raise HTTPException(413,"image too large")
         # Use receipt time for ESP32; retry keeps the original receipt timestamp.
-        with w.lock:
-            with w.store.tx() as c:
-                existing=c.execute("SELECT captured_at FROM captures WHERE id=?",(str(x_capture_id),)).fetchone()
-            at=existing["captured_at"] if existing else now()
-        try: return await run_in_threadpool(w.capture,str(x_capture_id),area_id,"camera",at,[bytes(raw)])
+        def ingest():
+            with w.lock:
+                with w.store.tx() as c:
+                    existing=c.execute("SELECT captured_at FROM captures WHERE id=?",(str(x_capture_id),)).fetchone()
+                at=existing["captured_at"] if existing else now()
+                return w.capture(str(x_capture_id),area_id,"camera",at,[bytes(raw)])
+        try: return await run_in_threadpool(ingest)
         except (ValueError,UnidentifiedImageError,Image.DecompressionBombError): raise
         except Exception: raise HTTPException(502,"capture processing failed")
+    @app.get("/api/live-camera/status")
+    async def live_status():
+        return JSONResponse(live.status(),headers={"Cache-Control":"no-store","Cross-Origin-Resource-Policy":"same-origin"})
+
+    @app.post("/api/live-camera/connect")
+    async def live_connect(config:CameraConnection):
+        def check_area():
+            with w.store.tx() as c:
+                area=c.execute("SELECT visible FROM areas WHERE id=?",(config.area_id,)).fetchone()
+            if not area or not area["visible"]:
+                raise CameraError("Select a camera-visible storage area.",400)
+        await run_in_threadpool(check_area)
+        return await live.connect(config.ip,config.area_id)
+
+    @app.post("/api/live-camera/stop")
+    async def live_stop(): return live.stop()
+
+    @app.post("/api/live-camera/disconnect")
+    async def live_disconnect(): return live.disconnect()
+
+    @app.get("/api/live-camera/stream")
+    async def live_stream():
+        frames,close=await live.open_stream()
+        return StreamingResponse(frames,media_type="multipart/x-mixed-replace; boundary=textileframe",
+            headers={"Cache-Control":"no-store","Cross-Origin-Resource-Policy":"same-origin","X-Content-Type-Options":"nosniff"},
+            background=BackgroundTask(close))
+
+    @app.post("/api/live-camera/snapshot")
+    async def live_snapshot(request:CameraSnapshot):
+        capture_id=str(request.capture_id)
+        def existing_capture():
+            with w.store.tx() as c:
+                row=c.execute("SELECT area_id,source,status FROM captures WHERE id=?",(capture_id,)).fetchone()
+                return dict(row) if row else None
+        existing=await run_in_threadpool(existing_capture)
+        if existing:
+            if existing["area_id"]!=live.area_id or existing["source"]!="camera":
+                raise CameraError("Capture ID does not belong to this camera area.",409)
+            if existing["status"]=="processed":
+                return {"id":capture_id,"status":"processed","duplicate":True}
+            if existing["status"]=="processing":
+                raise CameraError("Snapshot is still processing.",409)
+            if not live.retry or live.retry[0]!=capture_id:
+                raise CameraError("Retry frame expired. Take a new snapshot.",409)
+        area,frame=await live.snapshot(capture_id)
+        success=False
+        try:
+            result=await run_in_threadpool(w.capture,capture_id,area,"camera",frame.captured_at,[frame.image])
+            success=True
+            return result
+        except (ValueError,UnidentifiedImageError,Image.DecompressionBombError):
+            raise
+        except Exception:
+            raise CameraError("Snapshot processing failed. Retry the same snapshot after checking model configuration.") from None
+        finally:
+            live.finish_snapshot(success)
     @app.post("/api/reviews/{i}")
     def resolve(i:str,r:Resolution): w.resolve(i,r); return {"ok":True}
     @app.post("/api/garments/{g}/put-away")

@@ -10,3 +10,10 @@ Verified locally before repository push (Python 3.12):
 - No actual cloud request or personal photos were used. The Astra transport is tested against a mocked response; live access, schema compatibility, confidence calibration, garment-level accuracy and cost remain outstanding.
 
 Run the local application, use the synthetic demo, then test real photos with a privately configured authorized cloud account. Keep cloud automatic updates off until a held-out wardrobe trial establishes a threshold. Never commit runtime data or secrets.
+
+## Live camera integration verification (v0.2)
+
+- 28 automated Python tests passed (18 previous regression tests + 10 camera tests), including fragmented MJPEG parsing, frame size/header validation, private IP restrictions, no redirects, hidden areas, single-viewer cleanup, current-frame capture/retry, and explicit cloud-call gating.
+- Node.js simulated DOM smoke test passed for startup, connect, preview, capture without interrupting preview, stop, restart, and navigation cleanup. Browser-level visual testing remains outstanding.
+- Real Uvicorn HTTP smoke test with an injected simulated ESP32 transport passed: stream proxy, fresh frame status, snapshot while streaming, idempotent retry, stop and disconnect. The simulated camera received only the connection probe and one stream request.
+- No physical camera, actual private wardrobe images, real IP configuration or live cloud account was used. Hardware verification is pending. Continuous motion-triggered capture remains disabled.
