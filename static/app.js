@@ -266,10 +266,43 @@ function removalTest(){
    const response=await api("/api/removal-test",data);
    if(closed)return;
    attempt=response;notice.textContent=response.reason;
-   const ids=response.candidates;
-   const list=E("ol");
-   ids.forEach(id=>{const g=garment(id);if(g){const item=E("li",name(g));list.append(item)}});
-   const truth=select([["none","No garment removed"],...idSelect(garments())],"","Reveal actual result…");
+    const ids=response.candidates;
+    const names=new Map(),counts=new Map();
+    for(const g of garments()){
+     const color=(g.color||"").trim();
+     const base=[color&&!/^#[0-9a-f]+$/i.test(color)&&color!=="unknown"?color:"",g.category].filter(Boolean).join(" ");
+     const title=base.charAt(0).toUpperCase()+base.slice(1);
+     const key=title.toLowerCase(), n=(counts.get(key)||0)+1;
+     counts.set(key,n);names.set(g.id,n===1?title:`${title} (${n})`)
+    }
+    function reference(g){
+     const image=E("img");image.src="/"+g.ref;image.alt="Front photo of "+names.get(g.id);return image
+    }
+    const list=E("ol");
+    for(const id of ids){
+     const g=garment(id);
+     if(!g)continue;
+     const item=E("li");
+     if(g.ref){
+      const preview=E("span","","test-reference");
+      const toggle=action(names.get(id),()=>{
+       preview.hidden=false;
+       toggle.setAttribute("aria-expanded",String(toggle.getAttribute("aria-expanded")!=="true"))
+      },"candidate-label");
+      toggle.setAttribute("aria-expanded","false");
+      toggle.onkeydown=e=>{if(e.key==="Escape"){toggle.setAttribute("aria-expanded","false");preview.hidden=true}};
+      toggle.onfocus=()=>{preview.hidden=false};
+      toggle.onpointerenter=()=>{preview.hidden=false};
+      preview.append(reference(g));item.append(toggle,preview)
+     }else item.textContent=names.get(id);
+     list.append(item)
+    }
+    const truth=select([["none","No garment removed"],...names],"","Reveal actual result…");
+    const chosen=E("div","","test-outcome-reference");
+    truth.onchange=()=>{
+     const g=garment(truth.value);
+     chosen.replaceChildren(...(g?.ref?[reference(g)]:[]))
+    };
    const score=action("Score trial",()=>{
     if(!truth.value){notice.textContent="Select what actually happened first.";return}
     truth.disabled=score.disabled=true;
@@ -282,7 +315,7 @@ function removalTest(){
     }
     tally.textContent=`This session · First guess ${top1}/${total} · Shortlist ${top3}/${total} · False alerts ${falseAlerts}/${controlsCount}`
    });
-   results.replaceChildren(E("h3",ids.length?"Ranked candidates":"No supported removal"),list,label("Actual outcome",truth),score);
+    results.replaceChildren(E("h3",ids.length?"Ranked candidates":"No supported removal"),list,label("Actual outcome",truth),chosen,score);
   }catch(e){if(!closed)notice.textContent=e.message}
   finally{busy=false;sync()}
  },"primary");
