@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
@@ -244,12 +245,71 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 
     def test_uncertain_unknown_reframed_and_stale_no_change(self):
-        for changes in ({"same_view":False},{"action":"unchanged"},{"garment_id":"invented"}):
+        for changes,reason in (({"same_view":False},"align"),({"action":"unchanged"},"no lasting"),
+                               ({"garment_id":"invented"},"valid catalog")):
             decision=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",garment_id=self.g,confidence=.99,reason="Test")
             self.model.compare_wardrobe.return_value=decision.model_copy(update=changes)
-            self.assertEqual(self.capture()["status"],"unchanged")
+            result=self.capture()
+            self.assertEqual(result["status"],"unchanged")
+            self.assertIn(reason,result["reason"])
         self.assertEqual(self.capture(at=(datetime.now(timezone.utc)-timedelta(days=1)).isoformat())["status"],"unchanged")
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
+
+    def test_one_detected_change_has_specific_review_reason(self):
+        """Separate missing identity, missing evidence and below-threshold identity."""
+        decision=self.model.compare_wardrobe.return_value
+        for changes,reason in (({"garment_id":None},"one garment"),({"evidence":"none"},"leaving storage"),
+                               ({"confidence":.85},"90%"),({"action":"review"},"could not verify")):
+            self.model.compare_wardrobe.return_value=decision.model_copy(update=changes)
+            result=self.capture()
+            self.assertEqual(result["status"],"review")
+            self.assertIn(reason,result["reason"])
+            self.assertEqual(result["confidence"],changes.get("confidence",.99))
+        self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
+
+    def test_repeated_action_does_not_offer_the_reverse_change(self):
+        """A repeated removal can never create a suggested return."""
+        self.assertEqual(self.capture()["status"],"removed")
+        self.assertIn("already marked unavailable",self.capture()["reason"])
+        self.assertFalse(self.w.state()["tracking_reviews"])
+        self.assertEqual(self.w.state()["garments"][0]["availability"],"out")
+
+    def test_unidentified_removal_confirmed_in_wardrobe_updates_scan_and_database(self):
+        """Run the actual tracking loop with two synthetic garments and a mock vision reply."""
+        other=self.w.enroll(DURING,"shirt","Blue","auto",0)
+        self.model.model=MODEL
+        self.model.compare_wardrobe.return_value=TrackingDecision(same_view=True,action="review",
+            evidence="ambiguous",garment_id=None,confidence=.54,reason="Similar sleeves")
+        app=create_app(self.tmp.name,model=self.model)
+        camera=app.state.live_camera
+        camera.active={"stop":False}
+        camera.area_id="auto"
+        # The first frame validates the connection. The rest establish a baseline and a settled change.
+        samples=iter(frame(image,i*.5) for i,image in enumerate([BEFORE]*4+[AFTER]*5))
+        last=frame(AFTER,4)
+        camera.preview_frame=lambda:next(samples,last)
+        route="/api/live-camera/tracking"
+        with TestClient(app,base_url="http://127.0.0.1:8000",client=("127.0.0.1",1234)) as client, \
+                patch("textile.tracking.SAMPLE_SECONDS",.005):
+            self.assertEqual(client.post(route+"/start",json={"model":MODEL}).status_code,200)
+            for _ in range(150):
+                status=client.get(route).json()
+                if status["result"]: break
+                time.sleep(.02)
+            client.post(route+"/stop")
+            self.assertEqual(status["result"]["status"],"review")
+            pending=client.get("/api/state").json()["tracking_reviews"][0]
+            self.assertCountEqual(pending["candidates"],[self.g,other])
+            choice={"action":"remove","garment_id":self.g}
+            confirmed=client.post(route+"/reviews/"+pending["event_id"],json=choice)
+            self.assertEqual(confirmed.json()["status"],"removed")
+            self.assertEqual(client.get(route).json()["result"],confirmed.json())
+            self.assertEqual(client.post(route+"/reviews/"+pending["event_id"],json=choice).status_code,400)
+        # A brand-new DB connection sees exactly one removal and no wear records.
+        state=Wardrobe(self.tmp.name).state()
+        self.assertEqual({g["id"]:g["availability"] for g in state["garments"]},{self.g:"out",other:"available"})
+        self.assertFalse(state["tracking_reviews"] or state["history"])
+        self.model.compare_wardrobe.assert_called_once()
 
     def test_hourly_budget_and_failed_attempts_persist(self):
         self.w.track_limit=1
@@ -296,6 +356,8 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual([r["model"] for r in seen],[MODEL,"gpt-6.3-astra",MODEL])
         for request in seen:
             parts=request["input"][0]["content"]
+            allowed=request["text"]["format"]["schema"]["properties"]["garment_id"]["anyOf"]
+            self.assertEqual(allowed,[{"type":"string","enum":[self.g]},{"type":"null"}])
             self.assertEqual([parts[1]["text"],parts[3]["text"]],["Baseline","Settled final"])
             self.assertEqual(sum(p["type"]=="input_image" for p in parts),3)
             self.assertTrue(request["text"]["format"]["strict"])

@@ -78,3 +78,9 @@ The isolated `d1efec1` snapshot passed 70 Python tests, Python compilation, Java
 - A local HTTP check with synthetic frames and mock model transport exercised a Sol session that deferred a removal, manual confirmation, and an Astra session that returned the item. Two requests were recorded. Wear history remained empty.
 - Headless Edge with intercepted requests checked consent, switching models, image labels, a pending return and confirmation. Scan and Wardrobe fit 375 px mobile and 1120 px desktop viewports.
 - The physical camera and live providers were not used for these checks. They establish workflow behavior only. Use the [physical test plan](CONTEXT.md#physical-verification-still-needed) to measure actual misses, incorrect changes, latency and confirmation frequency.
+
+### Inventory confirmation and refresh
+
+- The main integration checkout passed 73 Python tests, Python compilation, JavaScript syntax, the frontend simulation and five host motion tests. Model input tests checked that the allowed garment IDs exactly match the supplied catalog references.
+- A synthetic two-shirt HTTP test reproduced an ambiguous change with no selected garment. The user selected one shirt, confirmed a removal and saw the updated result in Scan. A fresh database connection showed only that shirt out, no pending change and no wear record. A duplicate confirmation was rejected.
+- Headless Edge with intercepted requests verified that a late response updates Outfit Builder without losing typed edits. The updated styling passed the desktop and mobile checks. These tests used simulated model decisions and do not measure garment recognition accuracy.

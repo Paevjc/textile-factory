@@ -165,8 +165,10 @@ class Wardrobe:
         if garment["availability"]!=expected:
             raise ValueError("Garment availability has changed. Refresh the wardrobe.")
         gid=garment["id"]
-        self._transition(c,gid,"present" if returned else "remove",area if returned else None,
-                         at,reason,event_id)
+        changed=self._transition(c,gid,"present" if returned else "remove",area if returned else None,
+                                 at,reason,event_id)
+        if not changed:
+            raise ValueError("The garment was updated more recently. Refresh the wardrobe.")
         name=garment["color"]+" "+garment["category"]
         return {"status":"returned" if returned else "removed","garment_id":gid,
                 "reason":name+(" marked available." if returned else " marked unavailable.")}
@@ -191,24 +193,42 @@ class Wardrobe:
 
     def _apply_tracking(self,c,event_id,area,at,cutoff,garments,decision,has_motion):
         """Check identity, chronology and frame-specific evidence before updating SQLite."""
-        unchanged={"status":"unchanged","reason":"No supported change. Inventory unchanged.","garment_id":None}
-        if not decision.same_view or decision.action=="unchanged": return unchanged
+        def unchanged(reason):
+            """Explain the failed check without echoing model-provided identifiers."""
+            return {"status":"unchanged","reason":reason,"garment_id":None}
+        if not decision.same_view:
+            return unchanged("The camera views did not align. Keep the same framing and try again.")
+        if decision.action=="unchanged":
+            return unchanged("The model found no lasting removal or return. Inventory unchanged.")
         # A manual correction or deletion during inference takes precedence.
         current={g["id"]:g for g in self._tracking_references(c,area,cutoff)}
         eligible={g["id"]:g for g in garments if current.get(g["id"])==g}
         gid=decision.garment_id
-        if not eligible or (gid is not None and gid not in eligible): return unchanged
+        if gid is not None and gid not in {g["id"] for g in garments}:
+            return unchanged("The model did not select a valid catalog reference. Inventory unchanged.")
+        if not eligible or (gid is not None and gid not in eligible):
+            return unchanged("The catalog changed after this observation. The newer inventory was kept.")
         garment=eligible.get(gid)
-        leaving=decision.evidence=="carried_out_in_final" or (has_motion and decision.evidence=="leaving_in_motion")
-        if garment and decision.confidence>=self.track_threshold:
-            remove=decision.action=="remove" and garment["availability"]=="available" and leaving
-            returned=(decision.action=="return" and garment["availability"]=="out"
-                      and decision.evidence=="stored_in_final")
-            if remove or returned:
-                return self._record_change(c,event_id,area,at,garment,decision.action,
-                                           "Live tracking: "+decision.reason[:240])
+        if not garment:
+            reason="The change could not be matched to one garment. Choose the item in Wardrobe."
+        elif decision.action=="review":
+            reason="The model suggested a garment but could not verify the change. Confirm it in Wardrobe."
+        elif decision.action=="remove" and garment["availability"]=="out":
+            return unchanged("This garment is already marked unavailable.")
+        elif decision.action=="return" and garment["availability"]=="available":
+            return unchanged("This garment is already marked available.")
+        elif decision.action=="remove" and not (decision.evidence=="carried_out_in_final"
+                or (has_motion and decision.evidence=="leaving_in_motion")):
+            reason="No photo clearly showed the garment leaving storage. Confirm the removal in Wardrobe."
+        elif decision.action=="return" and decision.evidence!="stored_in_final":
+            reason="The final photo did not clearly show the garment back in storage. Confirm in Wardrobe."
+        elif decision.confidence<self.track_threshold:
+            reason=f"The match scored below the {self.track_threshold:.0%} automatic update threshold. Confirm in Wardrobe."
+        else:
+            return self._record_change(c,event_id,area,at,garment,decision.action,
+                                       "Live tracking: "+decision.reason[:240])
         # Save the limited choice set and observation time for later confirmation.
-        return {"status":"review","reason":"Check this change in Wardrobe. Inventory unchanged.",
+        return {"status":"review","reason":reason,
                 "garment_id":gid,"action":decision.action if decision.action!="review" else None,
                 "area_id":area,"changed_at":cutoff,"candidates":list(eligible)}
 
@@ -254,6 +274,7 @@ class Wardrobe:
                 result=outcome("failed","Cloud analysis failed. Tracking stopped. Inventory unchanged.")
             else:
                 result=self._apply_tracking(c,capture_id,area_id,at,cutoff,garments,decision,len(photos)==3)
+                result["confidence"]=decision.confidence
             c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),capture_id))
             return result
 

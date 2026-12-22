@@ -7,6 +7,7 @@ const E=(tag,text="",cls="")=>{const n=document.createElement(tag); n.textConten
  const look=[undefined,undefined,undefined];
  let cleanupUpload;
 let cameraCleanup=null,cameraAddress="",cameraModel="";
+let refreshInventory=null;
 const wardrobeTab=[...nav].find(b=>b.dataset.tab==="catalog");
 const msg=(text,ok=false)=>{const n=$("#message");n.textContent=text;n.className=ok?"success":""};
 // Camera pairing uses a bodyless POST. Keep ordinary reads as GETs.
@@ -49,6 +50,7 @@ function trackingReview(review){
  return card
 }
 function catalog(){
+ refreshInventory=render;
  if(state.tracking_reviews?.length){
    panel.append(E("h2","Pending changes"));
    for(const review of state.tracking_reviews)panel.append(trackingReview(review))
@@ -153,15 +155,21 @@ function cameraPanel(){
          im.src="/api/live-camera/tracking/frame/"+eventId+"/"+i;card.append(E("h3",title),im);frames.append(card)
        })
      }
-     if(track.result&&lastResult!==eventId){
+     if(track.result&&lastResult!==track.result.status){
        const result=track.result,changed=["removed","returned"].includes(result.status);
        // An earlier queued event may have finished between polls. Refresh even
        // when this comparison had no match so pending reviews remain visible.
        const nextState=await api("/api/state");if(!mounted)return;setState(nextState);showPending();
-       lastResult=eventId;
+       lastResult=result.status;
        eventResult.replaceChildren(E("p",result.reason,changed?"ok":"muted"));
+       if(Number.isFinite(result.confidence))eventResult.append(E("p","Model score · "+Math.round(result.confidence*100)+"%","muted"));
        const g=garment(result.garment_id);
-       if(changed&&g)eventResult.append(photo(g,true))
+       if(changed&&g)eventResult.append(photo(g,true));
+       // Show the catalog photo beside the camera evidence without applying a guess.
+       if(result.status==="review"&&state.tracking_reviews?.some(r=>r.event_id===eventId)){
+         if(g)eventResult.append(E("h3","Suggested match"),photo(g,true));
+         eventResult.append(action("Review in Wardrobe",()=>openTab("catalog"),"primary"))
+       }
      }
      syncButtons()
    }catch(err){if(mounted){status.textContent="Camera status unavailable: "+err.message;status.className="warn"}}
@@ -251,12 +259,13 @@ async function openTab(target){
  function outfit(){
   panel.append(E("h2","Put a look together.","headline"));
   const rack=E("div","","rack"),controls=E("div","","actions"),n=input("text"),occasion=input("text","casual");
-  const choices=slots.map(([,types],i)=>{
+  const availableChoices=()=>slots.map(([,types],i)=>{
    const ids=garments().filter(g=>types.has(g.category)&&g.availability==="available").map(g=>g.id);
    if(i===0)ids.push("");
    if(!ids.includes(look[i]))look[i]=ids[0];
    return ids
   });
+  let choices;
   const save=button("Save favorite",()=>api("/api/favorites",{name:n.value.trim()||"Look "+(state.favorites.length+1),garment_ids:look.filter(Boolean)}),"primary");
   function update(){
    rack.replaceChildren();
@@ -290,9 +299,8 @@ async function openTab(target){
    });
    save.disabled=!look[1]||!look[2]
   }
-  update();n.placeholder="Name this look";n.setAttribute("aria-label","Favorite name");
+  n.placeholder="Name this look";n.setAttribute("aria-label","Favorite name");
   const shuffle=action("↻ Shuffle",()=>{choices.forEach((ids,i)=>{if(ids.length>1)look[i]=ids[(ids.indexOf(look[i])+1+Math.floor(Math.random()*(ids.length-1)))%ids.length]});update()});
-  shuffle.disabled=!choices.some(ids=>ids.length>1);
   controls.append(shuffle,n,save);
   const recommend=E("details"),results=E("div");
   function useLook(ids){
@@ -300,16 +308,27 @@ async function openTab(target){
   }
   recommend.append(E("summary","Recommend from available wardrobe"),label("Occasion",occasion),action("Generate",async()=>{
     msg("");try{
-      const r=await api("/api/recommend",{occasion:occasion.value});results.replaceChildren();
+      // Ignore recommendations generated for an earlier set of available clothes.
+      const requested=choices,r=await api("/api/recommend",{occasion:occasion.value});
+      if(requested!==choices)return;
+      results.replaceChildren();
       if(!r.outfits.length){results.append(E("p","No available top and bottom."));return}
       for(const item of r.outfits){const card=E("article");card.append(preview(item.ids),E("p",item.reason),action("Use this look",()=>useLook(item.ids)));results.append(card)}
     }catch(e){msg(e.message)}
   }),results);
-  const favorites=E("details");favorites.append(E("summary","Saved looks"));
-  for(const f of state.favorites){const valid=f.ids.every(id=>garment(id)?.availability==="available");const card=E("article");card.append(E("h3",f.name),preview(f.ids));const load=action("Use this look",()=>useLook(f.ids));load.disabled=!valid;card.append(load);favorites.append(card)}
+  const favorites=E("details");
+  // An analysis can finish after leaving Scan. Keep the name and occasion
+  // inputs mounted while replacing only controls that depend on inventory.
+  refreshInventory=()=>{
+    choices=availableChoices();update();shuffle.disabled=!choices.some(ids=>ids.length>1);
+    results.replaceChildren();favorites.replaceChildren(E("summary","Saved looks"));
+    for(const f of state.favorites){const valid=f.ids.every(id=>garment(id)?.availability==="available");const card=E("article");card.append(E("h3",f.name),preview(f.ids));const load=action("Use this look",()=>useLook(f.ids));load.disabled=!valid;card.append(load);favorites.append(card)}
+  };
+  refreshInventory();
   panel.append(rack,controls,recommend,favorites)
  }
 function render(view){
+ refreshInventory=null;
  if(cleanupUpload){cleanupUpload();cleanupUpload=null}
  if(cameraCleanup){cameraCleanup();cameraCleanup=null}
  panel.replaceChildren();
@@ -334,14 +353,17 @@ nav.forEach(b=>b.onclick=()=>{
 });
 
 setInterval(async()=>{
- if(tab!=="catalog"||document.hidden||!state)return;
- const previous=state;
+ if(!refreshInventory||document.hidden||!state)return;
+ const previous=state,refreshView=refreshInventory;
  try{
    const updated=await api("/api/state");
-   if(tab!=="catalog"||state!==previous)return;
-   // A new review can arrive without any change to garment availability.
-   const availability=s=>JSON.stringify([s.garments.map(g=>[g.id,g.availability,g.updated_at]),s.tracking_reviews]);
-   if(availability(updated)!==availability(previous)){setState(updated);render()}
+   if(refreshView!==refreshInventory||state!==previous)return;
+   // A new review alone updates the badge without disturbing the outfit.
+   const availability=s=>JSON.stringify(s.garments.map(g=>[g.id,g.availability,g.updated_at]));
+   const changed=availability(updated)!==availability(previous);
+   if(!changed&&JSON.stringify(updated.tracking_reviews)===JSON.stringify(previous.tracking_reviews))return;
+   setState(updated);
+   if(changed||tab==="catalog")refreshView()
  }catch{} // retain last good state during interruptions
 },3000);
  refresh()

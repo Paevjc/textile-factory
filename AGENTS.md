@@ -8,14 +8,14 @@
 
 ## Local testing
 
-Use `codex/wardrobe-camera-plan` to test the new baseline comparison until it lands on `main`. The local demo needs Git and Python 3.12. It works without a camera or API key. Node.js is only needed for the JavaScript checks.
+Use `main` for Sol and Astra camera testing. The local demo needs Git and Python 3.12. It works without a camera or API key. Node.js is only needed for the JavaScript checks.
 
 ### Get the code
 
 For a new checkout, run these commands in PowerShell.
 
 ```powershell
-git clone --branch codex/wardrobe-camera-plan https://github.com/Paevjc/textile-factory.git
+git clone https://github.com/Paevjc/textile-factory.git
 Set-Location textile-factory
 ```
 
@@ -23,8 +23,8 @@ For an existing checkout, first check `git status`. Preserve any work in progres
 
 ```powershell
 git fetch origin
-git switch codex/wardrobe-camera-plan
-git pull --ff-only origin codex/wardrobe-camera-plan
+git switch main
+git pull --ff-only origin main
 ```
 
 ### Install and run
@@ -49,10 +49,10 @@ $env:TEXTILE_DATA_DIR = "artifacts/demo"
 
 1. Open [Textile Factory](http://127.0.0.1:8000). In Wardrobe choose Load synthetic test shirts, or explicitly load the already approved five reference crops in an empty catalog.
 2. Use Outfit Builder to mix and save available garments. Mark a garment unavailable/available from Wardrobe and verify builder excludes unavailable items.
-3. In Scan connect to the existing CameraWebServer and preview. Cloud tracking requires explicit consent and runtime configuration described in [CONTEXT.md](docs/CONTEXT.md).
+3. In Scan connect to the existing CameraWebServer and preview. For recognition, restart the app with the [cloud settings](docs/CONTEXT.md#runtime-configuration-and-cost). Choose Sol or Astra in **Scan → Tracking model**, then **Start tracking** and confirm. Stop tracking before switching models.
 4. Keep the reference images, runtime databases and API keys isolated; no real provider calls during automated tests.
 
-Stop with Ctrl+C. Use the [camera setup](firmware/README.md#build-and-pair) for a physical trial.
+Stop with Ctrl+C. For a physical trial, follow the [live comparison workflow](docs/CONTEXT.md#live-comparison-workflow). The existing CameraWebServer firmware can stay on the board.
 
 ### Offline checks
 

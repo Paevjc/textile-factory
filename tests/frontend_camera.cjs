@@ -18,7 +18,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  const nodes={"#panel":panel,"#mode":mode,"#message":msg,"#add":new Element("button")},requests=[];
  const state={areas:[],garments:[],reviews:[],suggestions:[],favorites:[],plans:[],history:[]};
  let live={connected:false,streaming:false,frame_ready:false,error:null},tracking={enabled:false,processing:false,message:"Tracking stopped",frame_count:0,event_id:null,result:null};
- let consent=false,question="",revoked=[],timers=new Map(),configuredModel="gpt-6.1-terra";
+ let consent=false,question="",revoked=[],timers=new Map(),configuredModel="gpt-6.1-terra",finishRecommendation;
  const context=vm.createContext({
   window:{confirm:text=>{question=text;return consent}},location:{port:"8001"},
   document:{querySelector:s=>nodes[s],querySelectorAll:()=>nav,createElement:tag=>new Element(tag)},
@@ -30,6 +30,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
    requests.push({url,body:opts.body,method:opts.method});let value=structuredClone(state);
    if(url==="/health")value={mode:configuredModel?"cloud":"offline",model:configuredModel,track_limit:12};
    if(url==="/api/garments/preview")return {ok:true,blob:async()=>({})};
+   if(url==="/api/recommend")return {ok:true,json:()=>new Promise(resolve=>{finishRecommendation=resolve})};
    if(url==="/api/garments/import-references"){
     state.garments.push({id:"shirt1",category:"shirt",color:"Plaid",availability:"available",ref:"images/shirt.jpg",art:"images/shirt.png"});
     value=structuredClone(state)
@@ -50,6 +51,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
     const {action,garment_id}=JSON.parse(opts.body);
     if(action!=="dismiss")state.garments.find(g=>g.id===garment_id).availability=action==="remove"?"out":"available";
     state.tracking_reviews=state.tracking_reviews.filter(r=>r.event_id!==url.split("/").pop());
+    if(url.endsWith("/"+tracking.event_id))tracking.result={status:action==="remove"?"removed":action==="return"?"returned":"dismissed",reason:"Resolved",garment_id};
     value={ok:true}
    }
    return {ok:true,json:async()=>value}
@@ -92,8 +94,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  await timers.get(1000)();assert(byText(panel,"Baseline")&&byText(panel,"Movement")&&byText(panel,"Settled change"));
  assert(find(panel,n=>n.src==="/api/live-camera/tracking/frame/test-event/1"));
  state.garments[0].availability="out";
- tracking.processing=false;tracking.result={status:"removed",reason:"Plaid shirt marked unavailable.",garment_id:"shirt1"};
+ tracking.processing=false;tracking.result={status:"removed",reason:"Plaid shirt marked unavailable.",garment_id:"shirt1",confidence:.98};
  await timers.get(1000)();assert(byText(panel,"Plaid shirt marked unavailable."));assert(byText(panel,"Unavailable"));assert(image.src);
+ assert(byText(panel,"Model score · 98%"));
  // A two-picture return must show a settled image in the second position.
  state.garments[0].availability="available";
  Object.assign(tracking,{event_id:"return-event",frame_count:2,result:{status:"returned",reason:"Shirt returned.",garment_id:"shirt1"}});
@@ -102,10 +105,11 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  // An ambiguous event with no suggested identity must still surface in Wardrobe.
  const review={event_id:"pending",captured_at:new Date().toISOString(),reason:"Similar shirts",action:null,garment_id:null,candidates:["shirt1"]};
  state.tracking_reviews=[review];
- Object.assign(tracking,{event_id:review.event_id,result:{status:"review",reason:review.reason,garment_id:null}});
+ Object.assign(tracking,{event_id:review.event_id,result:{status:"review",reason:review.reason,garment_id:null,confidence:0}});
  await timers.get(1000)();assert.equal(catalogTab.textContent,"Wardrobe (1)");
+ assert(byText(panel,"Model score · 0%"));assert(!byText(panel,"Suggested match"));
  assert(find(panel,n=>n.textContent.startsWith("Check pending changes")));assert(image.src);
- await catalogTab.onclick();assert(!image.src);assert(!timers.has(1000));assert(!tracking.enabled);
+ await byText(panel,"Review in Wardrobe").onclick();assert(!image.src);assert(!timers.has(1000));assert(!tracking.enabled);
  assert.equal(mode.textContent,"Cloud · gpt-6.1-terra");
  assert(byText(panel,"Pending changes"));assert(byText(panel,"Confirm change").disabled);
  const choice=byLabel(panel,"Garment");choice.value="shirt1";choice.onchange();
@@ -133,8 +137,29 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  const nextModel=byLabel(panel,"Tracking model");
  assert.deepEqual(nextModel.children.map(n=>n.value),["gpt-6.2-sol","gpt-6.3-astra"]);
  assert.equal(nextModel.value,"gpt-6.3-astra");
- Object.assign(tracking,{enabled:false,processing:true});await timers.get(1000)();assert(nextModel.disabled);
- tracking.processing=false;await catalogTab.onclick();configuredModel=null;
+ assert(!byText(panel,"Review in Wardrobe"));
+ // Scan must distinguish a tentative identity from a completed inventory update.
+ await byText(panel,"Start tracking").onclick();
+ state.tracking_reviews=[{...review,event_id:"tentative",garment_id:"shirt1"}];
+ Object.assign(tracking,{event_id:"tentative",frame_count:2,result:{status:"review",reason:"Check removal",garment_id:"shirt1",confidence:.85}});
+ await timers.get(1000)();assert(byText(panel,"Suggested match"));assert(byText(panel,"Model score · 85%"));
+ assert(find(panel,n=>n.src==="/images/shirt.jpg"));assert(byText(panel,"Plaid shirt"));assert(byText(panel,"Available"));
+ // Leaving before a second analysis completes must not strand a stale item
+ // in the builder or wipe edits when the inventory update arrives.
+ Object.assign(tracking,{event_id:"late",processing:true,result:null});await timers.get(1000)();assert(nextModel.disabled);
+ await outfitTab.onclick();assert(!tracking.enabled);assert(byText(panel,"shirt"));
+ const draft=find(panel,n=>n["aria-label"]==="Favorite name"),occasion=byLabel(panel,"Occasion");
+ draft.value="Weekend";occasion.value="Lunch";
+ const recommendation=byText(panel,"Generate").onclick();await flush();
+ tracking.processing=false;state.garments[0].availability="out";state.tracking_reviews=[];
+ await timers.get(3000)();assert(byText(panel,"No available tops"));assert.equal(catalogTab.textContent,"Wardrobe");
+ finishRecommendation({outfits:[{ids:["shirt1"],reason:"Stale look"}]});await recommendation;
+ assert(!byText(panel,"Stale look"));
+ state.tracking_reviews=[review];await timers.get(3000)();assert.equal(catalogTab.textContent,"Wardrobe (1)");
+ state.garments[0].availability="available";state.tracking_reviews=[];await timers.get(3000)();assert(byText(panel,"shirt"));
+ assert.equal(find(panel,n=>n["aria-label"]==="Favorite name").value,"Weekend");
+ assert.equal(byLabel(panel,"Occasion").value,"Lunch");
+ await catalogTab.onclick();configuredModel=null;
  await byText(panel,"Mark unavailable").onclick();await scanTab.onclick();await flush();
  assert.equal(mode.textContent,"Local mode");assert(!byLabel(panel,"Tracking model"));assert(byText(panel,"Start tracking").disabled);
  console.log("PASS: three tabs, enrollment, model selection, tracking consent, baseline pairs and triplets, removals, returns, confirmations, corrections and preview cleanup");

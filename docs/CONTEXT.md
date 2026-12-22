@@ -25,6 +25,12 @@
 
 A gap, empty hanger or obscured stack alone cannot establish removal. For a pending change, open **Wardrobe**, inspect the selected garment's reference photo and choose **Confirm removal**, **Confirm return** or **Dismiss**. After a manual correction, stale choices expire. A mistaken automatic change can be corrected with **Mark available** or **Mark unavailable**.
 
+### A change appeared in Scan but inventory stayed the same
+
+- If Scan still says “No uniquely supported removal”, update from `main`, restart the Python app and reload the page. That message came from the previous removal-only tracker.
+- The current result explains which check stopped the update. Look for the model score, a suggested reference photo when available and **Review in Wardrobe**. If the model cannot choose one garment, select the correct photo and confirm. A score below the configured threshold needs confirmation even when the suggested identity is correct.
+- For the first trial, use one distinctive shirt. Keep it visible as you lift it off the rail, then leave the camera still for two seconds. Confirm the change in **Wardrobe** and check that **Outfit Builder** excludes it. Repeat with a return. Use the same setup for both models.
+
 ## Runtime configuration and cost
 
 Use a private server environment for `OPENAI_API_KEY`. Use the same data directory as your existing catalog, or an isolated test directory. This example assumes the Python environment has been activated.

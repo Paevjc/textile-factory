@@ -119,11 +119,15 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         if not can_manage(request): raise HTTPException(403,"Start tracking from the local console")
         return tracker.start(config.model if config else None)
     @app.post("/api/live-camera/tracking/reviews/{event_id}")
-    def tracking_review(event_id:UUID,choice:TrackingResolution,request:Request):
+    async def tracking_review(event_id:UUID,choice:TrackingResolution,request:Request):
         """Only the local console can confirm a camera suggestion."""
         if not can_manage(request): raise HTTPException(403,"Confirm changes from the local console")
         gid=str(choice.garment_id) if choice.garment_id else None
-        return w.resolve_tracking(str(event_id),choice.action,gid)
+        result=await run_in_threadpool(w.resolve_tracking,str(event_id),choice.action,gid)
+        # A later visit to Scan must reflect the user's decision for the displayed event.
+        if tracker.event_id==str(event_id):
+            tracker.result=result
+        return result
     @app.post("/api/live-camera/tracking/stop")
     async def tracking_stop(): return tracker.stop()
     @app.get("/api/live-camera/tracking/frame/{event_id}/{index}")
