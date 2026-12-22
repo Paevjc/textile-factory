@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const $=s=>document.querySelector(s), panel=$("#panel");
+const $=s=>document.querySelector(s), panel=$("#panel"),nav=document.querySelectorAll("#nav button");
 const E=(tag,text="",cls="")=>{const n=document.createElement(tag); n.textContent=text;n.className=cls;return n};
 function newUuid(){const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join("-")}
 let state,health,tab="catalog",selectedTop="",bottom="",layer="",currentSuggestion=null;
@@ -55,7 +55,7 @@ function motionPanel(){
    if(!info.can_manage||!info.areas.some(a=>a.area_id===setupArea&&a.enabled))hideToken();
    areas.replaceChildren();
    if(!info.can_manage)areas.append(E("p","Manage cameras on the server computer at http://127.0.0.1:"+port+".","muted"));
-   if(info.lan_required)areas.append(E("p","Local connections only. Before pairing, restart the server with TEXTILE_HOST=0.0.0.0 on a trusted private network. A restart clears all pairings.","warn"));
+   if(info.lan_required)areas.append(E("p","Local connections only. For hardware tests on a trusted network, start the server with TEXTILE_CAMERA_LAN=1 before pairing. A restart clears all pairings.","warn"));
    if(!info.areas.length)areas.append(E("p","In Wardrobe, add a storage area and select Camera visible."));
    for(const area of info.areas){
      const row=E("div","","motion-area"),details=E("div"),name=E("div","","motion-name");
@@ -153,9 +153,10 @@ function cameraPanel(){
    await api("/api/live-camera/snapshot",{capture_id:requestId});
    requestId=null;
    // Update inventory state without rerendering or interrupting the live image.
-   state=await api("/api/state");msg("Snapshot processed. Check Review for unresolved sightings.",true)
+   const next=await api("/api/state");if(!mounted)return;
+   setState(next);msg("Snapshot processed. Check Review for unresolved sightings.",true)
  },"primary");
- const review=localButton("Open review",openReviews);
+ const review=localButton("Open review",()=>openTab("reviews"));
  function syncButtons(){
    const isConnected=Boolean(info?.connected),streaming=Boolean(info?.streaming);
    connect.disabled=busy||previewing||streaming||!visibleAreas.length;
@@ -194,16 +195,45 @@ function scan(){
  let capture=null;files.onchange=()=>capture=null;area.onchange=source.onchange=()=>capture=null;
  row.append(label("Area",area),label("Source",source),label("1–4 ordered photos",files),button("Process photos",async()=>{if(!files.files.length)throw Error("Choose photos");if(!capture)capture={id:newUuid(),at:new Date().toISOString()};const f=new FormData();f.append("capture_id",capture.id);f.append("captured_at",capture.at);f.append("area_id",area.value);f.append("source",source.value);for(const file of files.files)f.append("files",file);await api("/api/captures",f);capture=null;tab="reviews"},"primary"));panel.append(row);
  if(health.mode==="offline"){panel.append(E("h3","Synthetic demonstration"),E("p","Scripted events for testing the workflow, not AI predictions.","muted"));const d=E("div","","row");for(const step of ["setup","rescan","remove","empty-hanger","return","ambiguous"])d.append(button(step,()=>api("/api/demo/"+step,{})));panel.append(d)}}
-// Cameras can deliver a batch while the browser is idle. Never redraw over a newer tab.
-async function openReviews(){
- tab="reviews";
- const pending=E("p","Loading confirmations…","muted");
+// Passive updates touch only the two labels. Keep forms and live video mounted.
+function showCounts({reviews,selections}){
+ for(const button of nav){
+   const key=button.dataset.tab;
+   if(key!=="reviews"&&key!=="today")continue;
+   const count=key==="reviews"?reviews:selections;
+   const title=key==="reviews"?"Review":"Today's outfit";
+   const text=count>0?title+" ("+count+")":title;
+   if(button.textContent!==text)button.textContent=text;
+ }
+}
+function setState(next){
+ state=next;
+ showCounts({reviews:state.reviews.length,selections:state.suggestions.filter(s=>s.kind==="selection").length});
+}
+let checkingCounts=false;
+async function checkCounts(){
+ if(!state||document.hidden||checkingCounts)return;
+ checkingCounts=true;
+ const previous=state;
+ try{
+   const counts=await api("/api/motion/notifications");
+   if(state===previous)showCounts(counts);
+ }catch{
+   // Preserve the last counts during a network interruption. The next poll retries.
+ }finally{checkingCounts=false}
+}
+
+// Fetch current inventory on entry. A slow response cannot replace a newer view.
+async function openTab(target){
+ tab=target;
+ if(tab==="scan"){render();return}
+ const pending=E("p","Loading wardrobe…","muted");
  render(()=>panel.append(pending));
  try{
    const next=await api("/api/state");
    if(panel.children[0]!==pending)return;
-   state=next;render();
- }catch(err){pending.textContent="Unable to load confirmations. "+err.message;pending.className="warn"}
+   setState(next);render();
+ }catch(err){pending.textContent="Unable to load the wardrobe. "+err.message;pending.className="warn"}
 }
 
 // Keep camera evidence in capture order. A distinct crop helps identify a garment.
@@ -245,16 +275,20 @@ function history(){panel.append(E("h2","Confirmed wear history"));for(const h of
 function render(view){
  if(cameraCleanup){cameraCleanup();cameraCleanup=null}
  panel.replaceChildren();
- document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));
+ nav.forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));
  const draw=view||({catalog,scan,reviews,outfit,today,planner,history})[tab];draw();
 }
-async function loadState(){[state,health]=await Promise.all([api("/api/state"),api("/health")]);$("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Offline demo"}
+async function loadState(){
+ const [next,mode]=await Promise.all([api("/api/state"),api("/health")]);
+ health=mode;setState(next);
+ $("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Offline demo";
+}
 async function refresh(){await loadState();render()}
-document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{
+nav.forEach(b=>b.onclick=()=>{
  if(!state){msg("The app is still loading. If this persists, refresh the page.");return}
- tab=b.dataset.tab;msg("");
- if(tab==="reviews")return openReviews();
- render();
+ if(tab==="scan"&&b.dataset.tab==="scan")return;
+ msg("");return openTab(b.dataset.tab);
 });
+setInterval(checkCounts,15000);
 refresh().catch(e=>{msg("Unable to load the wardrobe: "+e.message);panel.replaceChildren(E("p","Check the Python server and reload this page."));$("#mode").textContent="Connection error"});
 })();

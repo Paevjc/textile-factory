@@ -1,9 +1,11 @@
 """Synthetic camera events only. No physical device, private image or network needed."""
+import base64
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -102,6 +104,22 @@ class MotionEvents(unittest.TestCase):
         self.w.model.analyze.assert_not_called()
         self.assertEqual(self.status()["rail"]["event_count"], 0)
 
+    def test_camera_lan_isolates_dashboard_and_old_unpaired_uploads(self):
+        # Allow only paired device events from another host, even with a forged Host.
+        with patch.dict(os.environ, TEXTILE_CAMERA_LAN="1"):
+            app = create_app(self.tmp.name)
+        with local_client(app) as operator, TestClient(app, base_url=LOCAL) as device:
+            self.assertFalse(operator.get("/api/motion").json()["lan_required"])
+            setup = operator.post("/api/motion/rail/enable").json()
+            for url in ("/", "/api/state", "/api/motion", "/images/private.jpg"):
+                self.assertEqual(device.get(url).status_code, 403)
+            for url in ("/api/camera/rail", "/api/captures", "/api/motion/rail/enable"):
+                self.assertEqual(device.post(url).status_code, 403)
+            headers = {"X-Capture-Id": str(uuid4()), "X-Event-Age-Ms": "0", "X-Camera-Token": setup["token"]}
+            files = [("files", ("sample.jpg", image, "image/jpeg")) for image in (BEFORE, AFTER)]
+            self.assertEqual(device.post(setup["path"], headers=headers, files=files).status_code, 200)
+            self.assertEqual(operator.get("/api/motion/notifications").json(), {"reviews": 1, "selections": 0})
+
     def test_offline_review_separates_areas_and_keeps_latest_rescan(self):
         shelf = self.enable(self.shelf)
         self.assertEqual(self.send().status_code, 200)
@@ -143,7 +161,6 @@ class MotionEvents(unittest.TestCase):
                                        token=self.enable(self.shelf)).status_code, 400)
         self.assertEqual(len(requests), 1)
         self.assertIn("Frame 0 is the baseline", requests[0][0]["text"])
-        import base64
         images = [base64.b64decode(part["image_url"].split(",")[1])
                   for part in requests[0] if part["type"] == "input_image"]
         self.assertEqual(images, [jpeg(frame) for frame in frames])

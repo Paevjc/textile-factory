@@ -31,16 +31,24 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
    addEventListener:(type,fn)=>events[type]=fn,
    removeEventListener:type=>delete events[type]
  };
- let live={connected:false,area_id:null,streaming:false,frame_ready:false,error:null},timer;
+ let live={connected:false,area_id:null,streaming:false,frame_ready:false,error:null},timer,checkCounts;
+ let counts={reviews:0,selections:0};
  const context=vm.createContext({
    window:browser,location:{port:"8123"},
    document:{querySelector:s=>nodes[s],createElement:tag=>new Element(tag),querySelectorAll:()=>nav},
    Option:class{constructor(text,value){this.textContent=text;this.value=value}},
-   FormData:class{},crypto:webcrypto,setInterval:fn=>{timer=fn;return 1},clearInterval:()=>{timer=null},console,
+   FormData:class{},crypto:webcrypto,console,
+   // Exercise each timer independently without relying on wall time.
+   setInterval:(fn,ms)=>{if(ms===15000)checkCounts=fn;else timer=fn;return ms},
+   clearInterval:ms=>{if(ms===1500)timer=null},
    fetch:async(url,opts={})=>{
      requests.push({url,body:opts.body,method:opts.method});
      let value=structuredClone(state);
      if(url==="/health")value={mode:cloud?"cloud":"offline"};
+     if(url==="/api/motion/notifications"){
+       if(!counts)throw Error("offline");
+       value=counts;
+     }
      if(url==="/api/motion")value=structuredClone(motion);
      if(url==="/api/motion/rail/enable"){rail.enabled=true;value={token:"test-pairing-value",path:"/api/camera/rail/events"}}
      if(url==="/api/motion/rail/disable"){rail.enabled=false;value={ok:true}}
@@ -57,6 +65,8 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  await flush();
  assert.equal(mode.textContent,"Offline demo");
  assert.equal(panel.children[0].textContent,"Wardrobe catalog");
+ assert.equal(nav[2].textContent,"Review");
+ assert.equal(nav[4].textContent,"Today's outfit");
  nav[1].onclick();await flush();
  assert(byText(panel,"Live wardrobe camera"));
  assert(byText(panel,"Automatic cameras"));
@@ -78,6 +88,21 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert.equal(requests.filter(r=>r.url==="/api/live-camera/snapshot").length,1);
  assert(image.src.startsWith("/api/live-camera/stream?"),"capture must not rerender the preview");
  assert.equal(requests.filter(r=>r.url==="/api/live-camera/connect").length,1);
+
+ // Only fetch counts while visible. Avoid touching the preview or displaying polling errors.
+ const total=requests.length;
+ context.document.hidden=true;await checkCounts();
+ assert.equal(requests.length,total);
+ context.document.hidden=false;counts={reviews:2,selections:1};await checkCounts();
+ assert.deepEqual(requests.slice(total).map(r=>r.url),["/api/motion/notifications"]);
+ assert.equal(nav[2].textContent,"Review (2)");
+ assert.equal(nav[4].textContent,"Today's outfit (1)");
+ const priorMessage=msg.textContent;
+ counts=null;await checkCounts();
+ assert.equal(msg.textContent,priorMessage);
+ assert.equal(nav[2].textContent,"Review (2)");
+ assert(image.src.startsWith("/api/live-camera/stream?"));
+ assert.equal(byLabel(panel,"Camera IPv4"),address);
 
  // Pair, refresh and revoke without replacing the active preview or storing the token.
  const enable=byText(panel,"Enable uploads");
@@ -114,7 +139,7 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert.equal(image.hidden,true);
  await byText(panel,"Start preview").onclick();
  assert(image.src.startsWith("/api/live-camera/stream?"));
- nav[0].onclick();
+ await nav[0].onclick();
  assert.equal(image.src,undefined);
  assert.equal(timer,null);
  assert.equal(secret.textContent,"","navigation must erase even the detached token node");
@@ -163,11 +188,33 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert.deepEqual(frames(three),[["Before","/"+before],["Movement","/"+movement],["After","/"+after],["Detail","/images/crop.jpg"]]);
  assert(!evidence(manual));
  assert.equal(manual.children[0].src,"/images/manual.jpg");
+ assert.equal(nav[2].textContent,"Review (3)");
 
  // Returning to Scan while Review is loading should keep the new viewer mounted.
  const opening=nav[2].onclick();
  nav[1].onclick();await opening;await flush();
  assert(byText(panel,"Automatic cameras"));assert(timer);
- nav[0].onclick();
- console.log("PASS: simulated live preview, snapshots, pairing, status, cloud consent, navigation cleanup and review sequences");
+ // Fresh inventory is loaded when a tab is opened, never mid-edit during a poll.
+ state.garments.push({id:"shirt1",category:"shirt",color:"blue",availability:"available"});
+ await nav[0].onclick();
+ assert(byText(panel,"blue shirt (shirt1)"));
+ state.garments.push({id:"shirt2",category:"shirt",color:"white",availability:"available"});
+ await nav[3].onclick();
+ assert(byLabel(panel,"Top").children.some(option=>option.value==="shirt2"));
+ const draft=byLabel(panel,"Save name");draft.value="Office";
+ counts={reviews:0,selections:1};await checkCounts();
+ assert.equal(byLabel(panel,"Save name"),draft);
+ assert.equal(draft.value,"Office");
+ assert.equal(nav[2].textContent,"Review");
+ const suggestion={selection_at:review.captured_at,ids:["shirt1"]};
+ state.suggestions.push({...suggestion,id:"a",kind:"selection"},{...suggestion,id:"b",kind:"recommendation"});
+ await nav[4].onclick();
+ assert.equal(byLabel(panel,"Suggestion").children.length,3);
+ assert.equal(nav[4].textContent,"Today's outfit (1)","recommendations should stay out of the badge");
+ state.suggestions.shift();
+ state.favorites.push({id:"one",name:"Saved look",ids:["shirt1"]});state.garments[0].availability="out";
+ await nav[5].onclick();
+ assert(byText(panel,"Saved look"));assert(byText(panel,"out"));
+ assert.equal(nav[4].textContent,"Today's outfit");
+ console.log("PASS: simulated preview, snapshots, pairing, cloud consent, review sequences, passive counts and fresh inventory");
 })().catch(err=>{console.error(err);process.exitCode=1});

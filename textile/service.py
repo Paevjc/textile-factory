@@ -88,7 +88,9 @@ class Wardrobe:
                     prior=c.execute("SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed' ORDER BY captured_at DESC LIMIT 1",(area_id,at)).fetchone()
                 areas=records(c.execute("SELECT * FROM areas"))
                 garments=records(c.execute("SELECT * FROM garments"))
-                pending=[decoded(r,"proposal") for r in c.execute("SELECT * FROM reviews WHERE status='pending'")]
+                # Area and time distinguish similar unresolved sightings on different cameras.
+                pending=[decoded(r,"proposal") for r in c.execute("""SELECT r.*,c.area_id,c.captured_at
+                         FROM reviews r JOIN captures c ON r.capture_id=c.id WHERE r.status='pending'""")]
                 paths=[self._write_image(b) for b in data]
                 c.execute("INSERT INTO captures VALUES(?,?,?,?,?,?,?)",(capture_id,area_id,source,at,digest,dump(paths),"processing"))
             try:

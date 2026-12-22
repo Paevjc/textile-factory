@@ -48,7 +48,7 @@ async def read_frames(request):
         return frames
 
 
-def motion_router(wardrobe):
+def motion_router(wardrobe, camera_lan):
     router = APIRouter()
     tokens = {}
     # A slow model call should never delay revoking a token or checking status.
@@ -81,7 +81,15 @@ def motion_router(wardrobe):
                           last_frame_count=len(json.loads(r["frames"] or "[]")), event_count=r["total"] or 0)
                      for r in rows]
         return JSONResponse(dict(areas=areas, can_manage=can_manage(request),
-                                 lan_required=os.getenv("TEXTILE_HOST", "127.0.0.1") in LOCAL), headers=NO_STORE)
+                                 lan_required=not camera_lan and os.getenv("TEXTILE_HOST", "127.0.0.1") in LOCAL), headers=NO_STORE)
+
+    @router.get("/api/motion/notifications")
+    def notifications():
+        """Poll only counts. Unattended cameras can deliver while a form is open."""
+        with wardrobe.store.tx() as c:
+            reviews = c.execute("SELECT count(*) FROM reviews WHERE status='pending'").fetchone()[0]
+            selections = c.execute("SELECT count(*) FROM suggestions WHERE confirmed=0 AND kind='selection'").fetchone()[0]
+        return JSONResponse(dict(reviews=reviews, selections=selections), headers=NO_STORE)
 
     @router.post("/api/motion/{area_id}/enable")
     def enable(area_id: str, request: Request):
