@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 360">
+ <style>g{display:none}g:target{display:inline}</style>
+ <defs>
+  <linearGradient id="fold"><stop stop-opacity=".25"/><stop offset=".19" stop-opacity=".03"/><stop offset=".25" stop-opacity=".31"/><stop offset=".38" stop-opacity="0"/><stop offset=".59" stop-opacity=".13"/><stop offset=".72" stop-opacity=".03"/><stop offset=".76" stop-opacity=".3"/><stop offset="1" stop-opacity=".04"/></linearGradient>
+  <pattern id="cloth" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(30)"><path stroke="white" stroke-opacity=".17" d="M1 0V4"/></pattern>
+  <path id="body" d="M117 47Q150 61 183 47L239 72Q250 77 254 96L292 285 252 297 218 147 225 306Q150 317 75 306L82 147 48 297 8 285 46 96Q50 77 61 72Z"/>
+  <path id="pants" d="M80 13Q150 19 220 13L232 102 243 345 164 348 150 118 136 348 57 345 68 102Z"/>
+  <path id="collar" d="M118 44Q150 25 182 44L150 96Z" fill="#303243"/>
+  <path id="seam" fill="none" d="M144 89V311M157 89V311M64 72Q90 111 82 147M236 72Q210 111 218 147M13 269L53 281M287 269L247 281M77 299Q150 309 223 299"/>
+  <path id="lapel" d="M118 42L98 56 109 105 150 88 191 105 202 56 182 42 150 88Z"/>
+  <path id="pocket" d="M0 0H46V39L40 45H6L0 39ZM0 11L23 17 46 11" fill="none"/>
+  <path id="buttons" stroke="#292930" stroke-width="6" stroke-linecap="round" stroke-dasharray=".1 41" d="M150 110V290"/>
+ </defs>
+ <g id="slot0" fill="#818567" stroke="#363b2f">
+  <use href="#body"/><use href="#body" fill="url(#fold)"/><use href="#collar"/><use href="#lapel"/><use href="#seam"/><use href="#buttons"/>
+  <use href="#pocket" x="89" y="122"/><use href="#pocket" x="165" y="122"/><use href="#pocket" x="85" y="234"/><use href="#pocket" x="169" y="234"/><use href="#body" fill="url(#cloth)"/>
+ </g>
+ <g id="slot1" fill="#a0bcd6" stroke="#3a4e65">
+  <use href="#body"/><use href="#body" fill="url(#fold)"/><use href="#collar"/><use href="#lapel"/><use href="#seam"/><use href="#buttons"/><use href="#pocket" x="165" y="122"/><use href="#body" fill="url(#cloth)"/>
+ </g>
+ <g id="slot2" fill="#35384b" stroke="#141727">
+  <use href="#pants"/><use href="#pants" fill="url(#fold)"/><use href="#pants" fill="url(#cloth)"/>
+  <path fill="none" d="M78 32Q150 39 222 32M150 35V118M166 35V90Q166 103 150 105M113 35Q100 68 73 73M187 35Q200 68 227 73M110 68L97 346M190 68L203 346M58 338L136 341M242 338L164 341"/>
+  <circle cx="150" cy="26" r="4" fill="#af9367"/>
+ </g>
+</svg>

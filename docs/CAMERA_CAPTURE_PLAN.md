@@ -51,7 +51,7 @@ Changing the scene and changing the inventory are separate decisions. For exampl
 | [Capture processing](../textile/service.py) | Automatic events include their own baseline. Other captures can use the latest earlier processed photo from that area. |
 | [Astra adapter](../textile/models.py) | Includes available catalog and pending-review reference images. Cloud processing requires explicit configuration. Automatic changes require a configured confidence cutoff and supporting evidence. |
 
-**Count the model inputs separately.** With three scene images including the baseline, ten garment references and two pending review images, automatic capture sends **15 images in one request**. No extra prior is added. Check the cost with a representative catalog.
+**Count the model inputs separately.** With three scene images including the baseline, ten garment references and two pending review images, automatic capture sends **15 images in one request** before counting confirmed alternate views. Each garment can add up to two of those views. No extra prior is added. Check the cost with a representative catalog.
 
 ## Checks before enabling automation
 

@@ -124,12 +124,12 @@ class MotionEvents(unittest.TestCase):
         shelf = self.enable(self.shelf)
         self.assertEqual(self.send().status_code, 200)
         self.assertEqual(self.send(area=self.shelf, token=shelf).status_code, 200)
-        newest = self.send((MOVING, AFTER)).json()["id"]
+        newest = self.send().json()["id"]
         reviews = {r["area_id"]: r for r in self.client.get("/api/state").json()["reviews"]}
         self.assertEqual(set(reviews), {"rail", self.shelf})
         rail = reviews["rail"]
         self.assertEqual(rail["capture_id"], newest)
-        self.assertEqual(rail["ref"], rail["motion_frames"][-1])
+        self.assertEqual(rail["latest"], rail["motion_frames"][-1])
         self.assertEqual(len(rail["motion_frames"]), 2)
         self.assertEqual(self.status()["rail"]["event_count"], 2)
         self.assertEqual(self.status()[self.shelf]["event_count"], 1)
@@ -167,6 +167,38 @@ class MotionEvents(unittest.TestCase):
         self.assertEqual(self.status()["rail"]["last_frame_count"], 3)
         self.assertEqual(self.status()["rail"]["event_count"], 1)
         self.assertEqual(len(self.w.state()["garments"]), 1)
+
+    def test_one_front_photo_matches_a_folded_camera_view_only_after_confirmation(self):
+        """Keep the team's example-based matching and the camera's ordered evidence."""
+        import io
+        from PIL import Image, ImageDraw
+
+        # A folded rectangle and a front-facing shirt share a colour, not a silhouette.
+        view = Image.new("RGB", (360, 360), "white")
+        empty, folded = io.BytesIO(), io.BytesIO()
+        view.save(empty, "JPEG")
+        ImageDraw.Draw(view).rectangle((45, 100, 320, 210), fill="blue")
+        view.save(folded, "JPEG")
+        response = self.client.post("/api/garments", data={"area_id": self.shelf, "category": "shirt"},
+                                    files={"photo": ("front.jpg", BEFORE, "image/jpeg")})
+        self.assertEqual(response.status_code, 200)
+        garment = response.json()["id"]
+        delivery = self.send((folded.getvalue(), MOVING, empty.getvalue()),
+                             area=self.shelf, token=self.enable(self.shelf))
+        self.assertEqual(delivery.status_code, 200)
+        state = self.w.state()
+        review = state["reviews"][0]
+        self.assertEqual(review["proposal"]["candidates"], [garment])
+        self.assertEqual(review["latest"], review["motion_frames"][2])
+        self.assertEqual(state["garments"][0]["availability"], "available")
+        self.assertEqual(state["garments"][0]["learned"], 0)
+        confirm = self.client.post("/api/reviews/" + review["id"], json={
+            "action": "remove", "learn": True, "garment_id": garment})
+        self.assertEqual(confirm.status_code, 200)
+        state = self.w.state()
+        self.assertEqual(state["garments"][0]["availability"], "out")
+        self.assertEqual(state["garments"][0]["learned"], 1)
+        self.assertEqual(state["history"], [])
 
     def test_failed_analysis_retries_with_original_event_time(self):
         event = str(uuid4())

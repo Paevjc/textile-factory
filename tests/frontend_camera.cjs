@@ -8,10 +8,12 @@ class Element {
   setAttribute(key,value){this[key]=value}
   removeAttribute(key){delete this[key]}
 }
-function byText(root,text){
-  if(root.textContent===text)return root;
-  for(const node of root.children||[]){const found=byText(node,text);if(found)return found}
+function findNode(root,test){
+  if(test(root))return root;
+  for(const node of root.children||[]){const found=findNode(node,test);if(found)return found}
 }
+const byText=(root,text)=>findNode(root,node=>node.textContent===text);
+const byAria=(root,text)=>findNode(root,node=>node["aria-label"]===text);
 function byLabel(root,text){
   const label=byText(root,text);
   assert(label,"missing label "+text);return label.children.find(n=>n.tag==="input"||n.tag==="select");
@@ -19,8 +21,10 @@ function byLabel(root,text){
 async function flush(){await new Promise(resolve=>setImmediate(resolve))}
 (async()=>{
  const panel=new Element("section"),mode=new Element("span"),msg=new Element("div");
- const nav=["catalog","scan","reviews","outfit","today","planner","history"].map(tab=>{let el=new Element("button");el.dataset.tab=tab;return el});
- const nodes={"#panel":panel,"#mode":mode,"#message":msg},requests=[];
+ const nav=["outfit","catalog","scan","reviews","today","planner","history"].map(tab=>{let el=new Element("button");el.dataset.tab=tab;return el});
+ const [outfitTab,catalogTab,scanTab,reviewTab,todayTab,plannerTab]=nav;
+ const nodes={"#panel":panel,"#mode":mode,"#message":msg,"#add":new Element("button")},requests=[];
+ const revoked=[];
  const state={areas:[{id:"rail",name:"Main rail",visible:1},{id:"drawer",name:"Drawer",visible:0}],garments:[],reviews:[],suggestions:[],favorites:[],plans:[],history:[]};
  // Only the camera-visible rail is returned by the motion service.
  const rail={area_id:"rail",name:"Main rail",enabled:false,event_count:0,last_event_at:null,last_frame_count:0,last_status:null};
@@ -37,7 +41,8 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
    window:browser,location:{port:"8123"},
    document:{querySelector:s=>nodes[s],createElement:tag=>new Element(tag),querySelectorAll:()=>nav},
    Option:class{constructor(text,value){this.textContent=text;this.value=value}},
-   FormData:class{},crypto:webcrypto,console,
+   FormData:class{append(){}},crypto:webcrypto,console,
+   URL:{createObjectURL:()=>"blob:illustration",revokeObjectURL:url=>revoked.push(url)},
    // Exercise each timer independently without relying on wall time.
    setInterval:(fn,ms)=>{if(ms===15000)checkCounts=fn;else timer=fn;return ms},
    clearInterval:ms=>{if(ms===1500)timer=null},
@@ -45,6 +50,7 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
      requests.push({url,body:opts.body,method:opts.method});
      let value=structuredClone(state);
      if(url==="/health")value={mode:cloud?"cloud":"offline"};
+     if(url==="/api/garments/preview")return {ok:true,blob:async()=>({})};
      if(url==="/api/motion/notifications"){
        if(!counts)throw Error("offline");
        value=counts;
@@ -63,17 +69,26 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  Object.defineProperty(context,"top",{value:{},configurable:false,writable:false});
  vm.runInContext(fs.readFileSync(path.join(__dirname,"../static/app.js"),"utf8"),context);
  await flush();
- assert.equal(mode.textContent,"Offline demo");
+ assert.equal(mode.textContent,"Local mode");
+ assert.equal(panel.children[0].textContent,"Put a look together.");
+ // A single front image can generate a preview. Leaving Add releases its object URL.
+ nodes["#add"].onclick();
+ const front=byLabel(panel,"Front photo");
+ assert(!front.multiple);
+ front.files=[{size:800}];await front.onchange();
+ assert.equal(byText(panel,"Add to wardrobe").disabled,false);
+ await catalogTab.onclick();
+ assert.deepEqual(revoked,["blob:illustration"]);
  assert.equal(panel.children[0].textContent,"Wardrobe catalog");
- assert.equal(nav[2].textContent,"Review");
- assert.equal(nav[4].textContent,"Today's outfit");
- nav[1].onclick();await flush();
+ assert.equal(reviewTab.textContent,"Review");
+ assert.equal(todayTab.textContent,"Today");
+ scanTab.onclick();await flush();
  assert(byText(panel,"Live wardrobe camera"));
  assert(byText(panel,"Automatic cameras"));
  const motionPanel=panel.children[0];
  assert(!byText(motionPanel,"Drawer"));
  assert(byText(motionPanel,"No events yet"));
- assert(byText(motionPanel,"Offline mode queues camera events for manual review. Photos stay local."));
+ assert(byText(motionPanel,"Local mode suggests colour matches for review. Photos stay local."));
  const address=byLabel(panel,"Camera IPv4"),area=byLabel(panel,"Camera-visible area");
  address.value="192.168.0.200";area.value="rail";
  assert.equal(area.children.filter(x=>x.value==="drawer").length,0);
@@ -95,12 +110,12 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert.equal(requests.length,total);
  context.document.hidden=false;counts={reviews:2,selections:1};await checkCounts();
  assert.deepEqual(requests.slice(total).map(r=>r.url),["/api/motion/notifications"]);
- assert.equal(nav[2].textContent,"Review (2)");
- assert.equal(nav[4].textContent,"Today's outfit (1)");
+ assert.equal(reviewTab.textContent,"Review (2)");
+ assert.equal(todayTab.textContent,"Today (1)");
  const priorMessage=msg.textContent;
  counts=null;await checkCounts();
  assert.equal(msg.textContent,priorMessage);
- assert.equal(nav[2].textContent,"Review (2)");
+ assert.equal(reviewTab.textContent,"Review (2)");
  assert(image.src.startsWith("/api/live-camera/stream?"));
  assert.equal(byLabel(panel,"Camera IPv4"),address);
 
@@ -139,7 +154,7 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert.equal(image.hidden,true);
  await byText(panel,"Start preview").onclick();
  assert(image.src.startsWith("/api/live-camera/stream?"));
- await nav[0].onclick();
+ await catalogTab.onclick();
  assert.equal(image.src,undefined);
  assert.equal(timer,null);
  assert.equal(secret.textContent,"","navigation must erase even the detached token node");
@@ -148,16 +163,16 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
 
  // Remote viewers can refresh status, but cannot retrieve tokens or change consent.
  motion.can_manage=false;motion.lan_required=false;
- nav[1].onclick();await flush();
+ scanTab.onclick();await flush();
  assert(byText(panel,"Enabled"));
  assert(!byText(panel,"test-pairing-value"));
  assert(!byText(panel,"Disable uploads")&&!byText(panel,"Enable uploads"));
  assert(byText(panel,"Refresh cameras"));
- nav[0].onclick();
+ catalogTab.onclick();
 
  // A late response after pagehide must never restore the token on a cached page.
  motion.can_manage=true;rail.enabled=false;
- nav[1].onclick();await flush();
+ scanTab.onclick();await flush();
  const fetch=context.fetch;
  let resume;
  context.fetch=async(url,opts)=>{
@@ -169,52 +184,65 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve))}
  assert(rail.enabled);
  assert(!byText(panel,"test-pairing-value"));
 
- // Simulate events arriving while Scan is open. Offline review reuses the final image.
+ // Review a sequence, a crop and a manual scan with a separate latest frame.
  const proposal={action:"review",confidence:0,count:null,candidates:[],reason:"Check the rail"};
  const before="images/before.jpg",after="images/after.jpg",movement="images/moving.jpg";
  const review={area_id:"rail",captured_at:"2026-01-04T09:42:00Z",proposal};
+ state.garments.push({id:"coat1",category:"jacket",color:"red",availability:"available",ref:"images/coat.jpg",art:"images/coat.png"});
  state.reviews.push(
    {...review,id:"two",ref:after,motion_frames:[before,after]},
-   {...review,id:"three",ref:"images/crop.jpg",motion_frames:[before,movement,after]},
-   {...review,id:"manual",ref:"images/manual.jpg",motion_frames:null}
+   {...review,id:"three",ref:"images/crop.jpg",motion_frames:[before,movement,after],proposal:{...proposal,candidates:["coat1"]}},
+   {...review,id:"manual",ref:"images/manual.jpg",latest:after,motion_frames:null}
  );
- await nav[2].onclick();
+ await reviewTab.onclick();
  const [two,three,manual]=panel.children.filter(node=>node.tag==="article");
  assert(byText(two,"Main rail · "+new Date(review.captured_at).toLocaleString()));
- const evidence=card=>card.children.find(node=>node.className==="motion-frames");
+ const evidence=card=>card.children.find(node=>node.className==="motion-frames"||node.className==="review-stills");
  const frames=card=>evidence(card).children.map(fig=>[fig.children[0].textContent,fig.children[1].src]);
  assert.deepEqual(frames(two),[["Before","/"+before],["After","/"+after]]);
  assert(!two.children.some(n=>n.tag==="img"),"the final view should appear only once");
  assert.deepEqual(frames(three),[["Before","/"+before],["Movement","/"+movement],["After","/"+after],["Detail","/images/crop.jpg"]]);
- assert(!evidence(manual));
- assert.equal(manual.children[0].src,"/images/manual.jpg");
- assert.equal(nav[2].textContent,"Review (3)");
+ assert.deepEqual(frames(manual),[["Sighting","/images/manual.jpg"],["Latest frame","/"+after]]);
+ assert.equal(reviewTab.textContent,"Review (3)");
+
+ // Learn only the labelled reference, and reset consent when the selection changes.
+ const learning=(card,title)=>byLabel(card,"Learn this view (only if “"+title+"” clearly shows this item alone)");
+ assert(learning(two,"After"));assert(learning(manual,"Sighting"));
+ const learn=learning(three,"Detail");
+ assert(byText(byText(three,"Detail"),"Reference"));
+ assert(findNode(three,node=>node.src==="/images/coat.jpg"),"review must use the original photo");
+ learn.checked=true;byText(three,"Select").onclick();
+ assert.equal(learn.checked,false);
+ learn.checked=true;await byText(three,"Confirm removed").onclick();
+ const confirmation=requests.find(r=>r.url==="/api/reviews/three");
+ assert.deepEqual(JSON.parse(confirmation.body),{action:"remove",garment_id:"coat1",learn:true});
 
  // Returning to Scan while Review is loading should keep the new viewer mounted.
- const opening=nav[2].onclick();
- nav[1].onclick();await opening;await flush();
+ const opening=reviewTab.onclick();
+ scanTab.onclick();await opening;await flush();
  assert(byText(panel,"Automatic cameras"));assert(timer);
  // Fresh inventory is loaded when a tab is opened, never mid-edit during a poll.
- state.garments.push({id:"shirt1",category:"shirt",color:"blue",availability:"available"});
- await nav[0].onclick();
+ state.garments.push({id:"shirt1",category:"shirt",color:"blue",availability:"available",ref:"images/top.jpg",art:"images/top.png"});
+ await catalogTab.onclick();
  assert(byText(panel,"blue shirt (shirt1)"));
  state.garments.push({id:"shirt2",category:"shirt",color:"white",availability:"available"});
- await nav[3].onclick();
- assert(byLabel(panel,"Top").children.some(option=>option.value==="shirt2"));
- const draft=byLabel(panel,"Save name");draft.value="Office";
+ await outfitTab.onclick();
+ assert(byAria(panel,"white shirt (shirt2)"));
+ assert(findNode(panel,node=>node.src==="/images/top.png"),"builder must use the illustration");
+ const draft=byAria(panel,"Favorite name");draft.value="Office";
  counts={reviews:0,selections:1};await checkCounts();
- assert.equal(byLabel(panel,"Save name"),draft);
+ assert.equal(byAria(panel,"Favorite name"),draft);
  assert.equal(draft.value,"Office");
- assert.equal(nav[2].textContent,"Review");
+ assert.equal(reviewTab.textContent,"Review");
  const suggestion={selection_at:review.captured_at,ids:["shirt1"]};
  state.suggestions.push({...suggestion,id:"a",kind:"selection"},{...suggestion,id:"b",kind:"recommendation"});
- await nav[4].onclick();
+ await todayTab.onclick();
  assert.equal(byLabel(panel,"Suggestion").children.length,3);
- assert.equal(nav[4].textContent,"Today's outfit (1)","recommendations should stay out of the badge");
+ assert.equal(todayTab.textContent,"Today (1)","recommendations should stay out of the badge");
  state.suggestions.shift();
- state.favorites.push({id:"one",name:"Saved look",ids:["shirt1"]});state.garments[0].availability="out";
- await nav[5].onclick();
+ state.favorites.push({id:"one",name:"Saved look",ids:["shirt1"]});state.garments.find(g=>g.id==="shirt1").availability="out";
+ await plannerTab.onclick();
  assert(byText(panel,"Saved look"));assert(byText(panel,"out"));
- assert.equal(nav[4].textContent,"Today's outfit");
- console.log("PASS: simulated preview, snapshots, pairing, cloud consent, review sequences, passive counts and fresh inventory");
+ assert.equal(todayTab.textContent,"Today");
+ console.log("PASS: simulated enrollment preview, outfit builder, live preview, snapshots, pairing, cloud consent, learning references, passive counts and fresh inventory");
 })().catch(err=>{console.error(err);process.exitCode=1});

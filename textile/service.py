@@ -9,6 +9,7 @@ from uuid import uuid4
 from PIL import Image, ImageOps
 from .schemas import Proposal, now, timestamp
 from .store import Store, records, decoded
+from .flats import illustration, signature, nearest, changed_view
 
 TOP={"t-shirt","shirt","polo","sweater"}
 BOTTOM={"trousers","jeans","shorts"}
@@ -40,10 +41,12 @@ class Wardrobe:
     def state(self):
         with self.store.tx() as c:
             return {"areas":records(c.execute("SELECT * FROM areas ORDER BY name")),
-             "garments":records(c.execute("SELECT * FROM garments ORDER BY category,id")),
+             "garments":records(c.execute("""SELECT g.*,i.art,i.swatch,
+                 (SELECT count(*) FROM examples e WHERE e.garment_id=g.id AND e.kind='confirmed') AS learned
+                 FROM garments g LEFT JOIN illustrations i ON i.garment_id=g.id ORDER BY category,id""")),
              # Show the entire before/after sequence for manual review, including offline.
              "reviews":[decoded(r,"proposal","motion_frames") for r in c.execute("""
-                SELECT r.*,c.area_id,c.captured_at,
+                SELECT r.*,c.area_id,c.captured_at,json_extract(c.frames,'$[#-1]') AS latest,
                        CASE WHEN c.source='motion' THEN c.frames ELSE 'null' END AS motion_frames
                 FROM reviews r JOIN captures c ON r.capture_id=c.id WHERE r.status='pending'""")],
              "suggestions":[decoded(r,"ids","review_ids") for r in c.execute("SELECT * FROM suggestions WHERE confirmed=0 ORDER BY created_at DESC")],
@@ -57,11 +60,45 @@ class Wardrobe:
             c.execute("INSERT INTO areas VALUES(?,?,?,?)",(i,a.name,a.kind,a.visible))
         return i
 
-    def _write_image(self, raw):
-        name="images/"+hashlib.sha256(raw).hexdigest()+".jpg"
+    def _write_image(self, raw, suffix=".jpg"):
+        name="images/"+hashlib.sha256(raw).hexdigest()+suffix
         path=self.store.root/name
         if not path.exists(): path.write_bytes(raw)
         return name
+
+    def enroll(self, raw, category, color, area, tolerance):
+        photo=jpeg(raw)
+        art,swatch=illustration(photo,tolerance)
+        with self.lock,self.store.tx() as c:
+            if not c.execute("SELECT 1 FROM areas WHERE id=?",(area,)).fetchone():
+                raise ValueError("unknown area")
+            ref=self._write_image(photo)
+            if c.execute("SELECT 1 FROM garments WHERE ref=?",(ref,)).fetchone():
+                raise ValueError("This front photo is already in your wardrobe.")
+            at=now()
+            g=self._new(c,category,color.strip() or swatch,"unknown",area,at,ref,None)
+            c.execute("INSERT INTO illustrations VALUES(?,?,?)",(g,self._write_image(art,".png"),swatch))
+            with Image.open(io.BytesIO(art)) as cut:
+                features=signature(cut,cut.getchannel("A"))
+            c.execute("INSERT INTO examples VALUES(?,?,?,?,?)",(g,ref,dump(features),at,"front"))
+            return g
+
+    def _local_review(self, paths, prior, area, at):
+        # Compare only photos of the same storage area. Never auto-apply a local match.
+        views=paths if len(paths)>1 or not prior else [json.loads(prior["frames"])[-1],*paths]
+        box=None
+        if len(views)>1:
+            with Image.open(self.store.root/views[0]) as before, Image.open(self.store.root/views[-1]) as after:
+                box=changed_view(before,after)
+        p=Proposal(action="review",garment_id=None,destination_area_id=None,candidates=[],
+            category=None,color=None,pattern=None,confidence=0,evidence="partial",
+            frame=0 if box else len(views)-1,bbox=box,count=None,
+            reason="Earlier view of a changed region. Check the latest frame before confirming." if box
+            else "Check the garment in this scan. No removal inferred.")
+        with Image.open(self.store.root/self._crop(views,p)) as image,self.store.tx() as c:
+            p.candidates=nearest(c,image,area,at)
+        if p.candidates: p.reason+=" Possible colour matches, closest first."
+        return views,[p]
 
     def capture(self, capture_id, area_id, source, captured_at, raw_frames, fixture=None):
         if source not in {"camera","motion","phone","setup","demo"}: raise ValueError("unknown source")
@@ -88,9 +125,15 @@ class Wardrobe:
                     prior=c.execute("SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed' ORDER BY captured_at DESC LIMIT 1",(area_id,at)).fetchone()
                 areas=records(c.execute("SELECT * FROM areas"))
                 garments=records(c.execute("SELECT * FROM garments"))
-                # Area and time distinguish similar unresolved sightings on different cameras.
+                if self.model:
+                    for garment in garments:
+                        garment["examples"]=[r[0] for r in c.execute(
+                            """SELECT ref FROM examples WHERE garment_id=? AND kind='confirmed'
+                               AND created_at<=? ORDER BY created_at DESC LIMIT 2""",(garment["id"],at))]
+                # Exclude later sightings when a camera submits a delayed event.
                 pending=[decoded(r,"proposal") for r in c.execute("""SELECT r.*,c.area_id,c.captured_at
-                         FROM reviews r JOIN captures c ON r.capture_id=c.id WHERE r.status='pending'""")]
+                         FROM reviews r JOIN captures c ON r.capture_id=c.id
+                         WHERE r.status='pending' AND c.captured_at<=?""",(at,))]
                 paths=[self._write_image(b) for b in data]
                 c.execute("INSERT INTO captures VALUES(?,?,?,?,?,?,?)",(capture_id,area_id,source,at,digest,dump(paths),"processing"))
             try:
@@ -102,10 +145,8 @@ class Wardrobe:
                         [self.store.root/p for p in json.loads(prior["frames"])[-1:]] if prior else [],
                         garments,pending,context,areas,self.store.root)
                 else:
-                    # The settled view is the most useful offline review image.
-                    frame=len(paths)-1 if source=="motion" else 0
-                    proposals=[Proposal(action="review",garment_id=None,destination_area_id=None,candidates=[],category=None,color=None,pattern=None,
-                        confidence=0,evidence="partial",frame=frame,bbox=None,count=None,reason="Offline mode: image stored; manual review required.")]
+                    # Rank local candidates without changing inventory until the user confirms.
+                    paths,proposals=self._local_review(paths,prior,area_id,at)
                 with self.store.tx() as c:
                     self._apply(c,capture_id,area_id,at,paths,proposals,fixture is not None,source)
                     c.execute("UPDATE captures SET status='processed' WHERE id=?",(capture_id,))
@@ -162,6 +203,11 @@ class Wardrobe:
                 WHERE r.status='pending' AND r.ref=?""",(capture_id,ref)):
             old=json.loads(r["proposal"])
             if p.action==old["action"] and p.garment_id==old["garment_id"] and set(p.candidates)==set(old["candidates"]):
+                # The same earlier crop can lead to different settled scenes.
+                if p.bbox and p.action=="review":
+                    frames=c.execute("SELECT DISTINCT json_extract(frames,'$[#-1]') FROM captures WHERE id IN (?,?)",
+                                     (capture_id,r["capture_id"])).fetchall()
+                    if len(frames)>1: continue
                 # A rescan can confirm a pending sighting. Never redate an outfit selection.
                 if p.action in {"review","present","add"} and r["new_at"]>r["old_at"]:
                     c.execute("UPDATE reviews SET capture_id=?,proposal=? WHERE id=?",(capture_id,p.model_dump_json(),r["id"]))
@@ -228,6 +274,17 @@ class Wardrobe:
             review=c.execute("SELECT r.*,c.area_id,c.captured_at FROM reviews r JOIN captures c ON c.id=r.capture_id WHERE r.id=? AND r.status='pending'",(i,)).fetchone()
             if not review: raise ValueError("review not pending")
             p=json.loads(review["proposal"]); at=review["captured_at"]
+            if r.learn:
+                if r.action not in {"present","remove"} or p["action"]=="count" or p["evidence"]=="absence":
+                    raise ValueError("Only learn from a confirmed visible item")
+                item=c.execute("SELECT updated_at FROM garments WHERE id=?",(r.garment_id,)).fetchone()
+                if not item or item["updated_at"]>at:
+                    raise ValueError("Rescan before learning from an older view")
+                with Image.open(self.store.root/review["ref"]) as view:
+                    features=signature(view)
+                c.execute("DELETE FROM examples WHERE kind='confirmed' AND ref=?",(review["ref"],))
+                c.execute("INSERT OR IGNORE INTO examples VALUES(?,?,?,?,?)",
+                          (r.garment_id,review["ref"],dump(features),now(),"confirmed"))
             if r.action=="add":
                 category=r.category or p["category"]
                 if not category: raise ValueError("category required")
