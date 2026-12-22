@@ -1,26 +1,147 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 360">
- <style>g{display:none}g:target{display:inline}</style>
+ <style>
+  /* Only the three top-level illustrations respond to the URL fragment. */
+  svg > g{display:none}
+  svg > g:target{display:inline}
+  .stitch{fill:none;stroke:#e3d4a2;stroke-width:1;stroke-dasharray:2 2}
+  .denim-seam{fill:none;stroke:#deae71;stroke-width:1.3;stroke-dasharray:3 1.5}
+ </style>
  <defs>
-  <linearGradient id="fold"><stop stop-opacity=".25"/><stop offset=".19" stop-opacity=".03"/><stop offset=".25" stop-opacity=".31"/><stop offset=".38" stop-opacity="0"/><stop offset=".59" stop-opacity=".13"/><stop offset=".72" stop-opacity=".03"/><stop offset=".76" stop-opacity=".3"/><stop offset="1" stop-opacity=".04"/></linearGradient>
-  <pattern id="cloth" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(30)"><path stroke="white" stroke-opacity=".17" d="M1 0V4"/></pattern>
-  <path id="body" d="M117 47Q150 61 183 47L239 72Q250 77 254 96L292 285 252 297 218 147 225 306Q150 317 75 306L82 147 48 297 8 285 46 96Q50 77 61 72Z"/>
-  <path id="pants" d="M80 13Q150 19 220 13L232 102 243 345 164 348 150 118 136 348 57 345 68 102Z"/>
-  <path id="collar" d="M118 44Q150 25 182 44L150 96Z" fill="#303243"/>
-  <path id="seam" fill="none" d="M144 89V311M157 89V311M64 72Q90 111 82 147M236 72Q210 111 218 147M13 269L53 281M287 269L247 281M77 299Q150 309 223 299"/>
-  <path id="lapel" d="M118 42L98 56 109 105 150 88 191 105 202 56 182 42 150 88Z"/>
-  <path id="pocket" d="M0 0H46V39L40 45H6L0 39ZM0 11L23 17 46 11" fill="none"/>
-  <path id="buttons" stroke="#292930" stroke-width="6" stroke-linecap="round" stroke-dasharray=".1 41" d="M150 110V290"/>
+  <!-- Fine diagonal threads and domed hardware shared by the woven garments. -->
+  <pattern id="cloth-twill" width="3" height="3" patternUnits="userSpaceOnUse">
+   <path d="M0 3L3 0" stroke="#fff" stroke-opacity=".13"/>
+  </pattern>
+  <radialGradient id="cloth-brass" cx=".35" cy=".26" r=".68">
+   <stop stop-color="#ffe3a8"/><stop offset=".6" stop-color="#ce9754"/><stop offset="1" stop-color="#845627"/>
+  </radialGradient>
+  <g id="cloth-snap">
+   <circle cy="1" r="4.6" fill="#1a201c" opacity=".5"/>
+   <circle r="4" fill="url(#cloth-brass)" stroke="#483720"/>
+   <circle r="2.7" fill="none" stroke="#ffe9b8" stroke-width=".7" opacity=".8"/>
+  </g>
+
+  <!-- Jacket halves share a sleeve, cuff, two-piece collar and flapped pocket. -->
+  <linearGradient id="coat-canvas">
+   <stop stop-color="#505d40"/><stop offset=".12" stop-color="#78845d"/>
+   <stop offset=".36" stop-color="#919b70"/><stop offset=".54" stop-color="#808b62"/>
+   <stop offset=".85" stop-color="#727d57"/><stop offset="1" stop-color="#45523d"/>
+  </linearGradient>
+  <linearGradient id="coat-arm" x1="0" y1=".4" x2=".92" y2=".56">
+   <stop stop-color="#687650"/><stop offset=".32" stop-color="#919e74"/>
+   <stop offset=".68" stop-color="#75815b"/><stop offset="1" stop-color="#414f37"/>
+  </linearGradient>
+  <path id="coat-sleeve" d="M57 71Q43 78 39 101L22 184Q17 194 20 199L12 250Q7 259 11 269L8 294L51 301L56 277Q62 272 61 260L81 137Z"/>
+  <path id="coat-body" d="M116 46L57 71Q73 115 67 149L62 296L64 306Q150 316 236 306L238 296L233 149Q227 115 243 71L184 46Z"/>
+  <g id="coat-side" stroke="#3d4936" stroke-linejoin="round">
+   <use href="#coat-sleeve" fill="url(#coat-arm)"/>
+   <use href="#coat-sleeve" fill="url(#cloth-twill)"/>
+   <path d="M24 184Q49 194 64 182L36 197L55 208L20 198ZM12 251L39 263L15 258ZM56 273L32 265L60 268Z" fill="#212e20" opacity=".21" stroke="none"/>
+   <path d="M11 269L56 277L51 301L8 294Z" fill="#717d58"/>
+   <path class="stitch" d="M12 272L53 279M11 291L48 298M48 96Q32 176 19 268"/>
+   <use href="#cloth-snap" transform="translate(40 288) scale(.83)"/>
+  </g>
+  <g id="coat-front" stroke="#455139" stroke-linejoin="round">
+   <path d="M59 76L112 55M67 149L71 204L65 292M63 288L141 292" fill="none"/>
+   <path class="stitch" d="M63 78L112 58M61 74Q76 115 70 148M65 291L140 295M67 303L140 307"/>
+   <path d="M72 152L113 205L75 169ZM67 282L122 255L74 286Z" fill="#303827" opacity=".17" stroke="none"/>
+   <path d="M76 215L86 210L104 263L94 267Z" fill="#6e7953"/>
+   <path d="M86 211L104 262" stroke="#3b4833" stroke-width="3"/>
+   <path class="stitch" d="M80 216L96 263"/>
+   <path d="M78 119H134V179L124 190H88L78 179Z" fill="#2c3527" opacity=".33"/>
+   <path d="M77 116H132V176L122 186H87L77 176Z" fill="url(#coat-canvas)"/>
+   <path class="stitch" d="M80 121V175L88 183H121L129 175V121"/>
+   <path d="M76 117H133V138L105 146L76 138Z" fill="#34402e" opacity=".4"/>
+   <path d="M76 114H133V133L105 141L76 133Z" fill="#939e74"/>
+   <path class="stitch" d="M79 116V131L105 138L130 131V116"/>
+   <use href="#cloth-snap" x="105" y="129"/>
+   <path d="M113 43L92 64L108 104L150 78Z" fill="#273321" opacity=".35"/>
+   <path d="M116 38L93 61L107 97L150 76Z" fill="url(#coat-canvas)"/>
+   <path class="stitch" d="M97 61L109 92L144 75"/>
+  </g>
+
+  <!-- The tee's sleeve stripes turn with the shoulders while the body hangs straight. -->
+  <pattern id="tee-stripes" width="300" height="20" patternUnits="userSpaceOnUse">
+   <rect width="300" height="20" fill="#fff8e7"/>
+   <path d="M0 2Q146 9 300 2V10Q146 17 0 10Z" fill="#bc533e"/>
+  </pattern>
+  <pattern id="tee-sleeve" href="#tee-stripes" patternTransform="rotate(29)"/>
+  <linearGradient id="tee-drape">
+   <stop stop-color="#693120" stop-opacity=".25"/><stop offset=".1" stop-color="#693120" stop-opacity=".04"/>
+   <stop offset=".16" stop-color="#693120" stop-opacity=".15"/><stop offset=".28" stop-color="#fff" stop-opacity=".09"/>
+   <stop offset=".64" stop-color="#fff" stop-opacity="0"/><stop offset=".79" stop-color="#693120" stop-opacity=".11"/>
+   <stop offset=".87" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#693120" stop-opacity=".27"/>
+  </linearGradient>
+  <path id="tee-body" d="M112 62L64 80Q76 119 62 161L58 277L60 293Q150 305 240 293L242 277L238 161Q224 119 236 80L188 62Z"/>
+  <g id="tee-arm" stroke="#a15b42" stroke-linejoin="round">
+   <path d="M64 80Q53 83 46 96L10 151L62 181L81 143Z" fill="url(#tee-sleeve)"/>
+   <path d="M64 80Q54 125 20 151L62 181L81 143Z" fill="#743525" opacity=".15" stroke="none"/>
+   <path d="M10 151L15 143L66 172L62 181Z" fill="#a74334"/>
+   <path class="stitch" d="M14 150L61 177"/>
+  </g>
+
+  <!-- Mirrored denim panels keep the inseams and cuffs aligned. -->
+  <linearGradient id="jeans-wash" x1="0" y1=".5" x2="1" y2=".57">
+   <stop stop-color="#142d49"/><stop offset=".12" stop-color="#2c4c6b"/>
+   <stop offset=".38" stop-color="#496991"/><stop offset=".62" stop-color="#385779"/>
+   <stop offset=".91" stop-color="#1d395b"/><stop offset="1" stop-color="#142a44"/>
+  </linearGradient>
+  <path id="jeans-leg" d="M88 14L150 18V107Q145 126 144 153L134 343Q101 345 67 340L73 201L79 90Q80 53 88 14Z"/>
+  <g id="jeans-side" stroke="#152c46" stroke-linejoin="round">
+   <use href="#jeans-leg" fill="url(#jeans-wash)"/>
+   <use href="#jeans-leg" fill="url(#cloth-twill)"/>
+   <path d="M86 69L127 82L85 76L116 93L83 83ZM144 109L105 126L139 116L120 133L143 122ZM75 198L112 211L78 206L99 219L75 211ZM70 316L112 325L73 322Z" stroke="none" fill="#0e223b" opacity=".28"/>
+   <path d="M88 32Q100 60 129 58L133 32Z" fill="#223f60"/>
+   <path d="M84 63Q115 64 126 34" fill="none" stroke-width="3"/>
+   <path class="denim-seam" d="M84 66Q118 67 129 35M85 69Q120 70 132 35M86 69L70 337M148 106Q142 127 141 153L131 339"/>
+   <path d="M67 328Q101 333 135 331L134 343Q101 345 67 340Z" fill="#243e61"/>
+   <path class="denim-seam" d="M69 331Q101 336 133 334M69 337Q102 342 132 340"/>
+   <use href="#cloth-snap" transform="translate(88 62) scale(.58)"/>
+   <use href="#cloth-snap" transform="translate(124 38) scale(.58)"/>
+  </g>
+  <g id="jeans-loop">
+   <rect width="9" height="26" rx="1" fill="#375679" stroke="#142a46"/>
+   <path class="denim-seam" d="M2 2H7M2 23H7"/>
+  </g>
  </defs>
- <g id="slot0" fill="#818567" stroke="#363b2f">
-  <use href="#body"/><use href="#body" fill="url(#fold)"/><use href="#collar"/><use href="#lapel"/><use href="#seam"/><use href="#buttons"/>
-  <use href="#pocket" x="89" y="122"/><use href="#pocket" x="165" y="122"/><use href="#pocket" x="85" y="234"/><use href="#pocket" x="169" y="234"/><use href="#body" fill="url(#cloth)"/>
+
+ <!-- Sage utility jacket with a standing back collar and brass button placket. -->
+ <g id="slot0">
+  <use href="#coat-side"/><use href="#coat-side" transform="translate(300) scale(-1 1)"/>
+  <use href="#coat-body" fill="url(#coat-canvas)" stroke="#3f4a34"/>
+  <use href="#coat-body" fill="url(#cloth-twill)"/>
+  <path d="M116 38Q150 30 184 38L182 50L150 83L118 50Z" fill="#36412f" stroke="#293321"/>
+  <path d="M117 41Q150 34 183 41L179 50Q150 44 121 50Z" fill="#606b49"/>
+  <path d="M140 72H160V310H140Z" fill="#7d8961" stroke="#475037"/>
+  <path class="stitch" d="M143 78V308M157 78V308"/>
+  <use href="#coat-front"/><use href="#coat-front" transform="translate(300) scale(-1 1)"/>
+  <use href="#cloth-snap" x="150" y="91"/><use href="#cloth-snap" x="150" y="132"/>
+  <use href="#cloth-snap" x="150" y="173"/><use href="#cloth-snap" x="150" y="214"/>
+  <use href="#cloth-snap" x="150" y="255"/><use href="#cloth-snap" x="150" y="296"/>
  </g>
- <g id="slot1" fill="#a0bcd6" stroke="#3a4e65">
-  <use href="#body"/><use href="#body" fill="url(#fold)"/><use href="#collar"/><use href="#lapel"/><use href="#seam"/><use href="#buttons"/><use href="#pocket" x="165" y="122"/><use href="#body" fill="url(#cloth)"/>
+
+ <!-- Striped cotton jersey with a layered rib-knit crew neck. -->
+ <g id="slot1">
+  <use href="#tee-arm"/><use href="#tee-arm" transform="translate(300) scale(-1 1)"/>
+  <use href="#tee-body" fill="url(#tee-stripes)" stroke="#9d624b"/>
+  <use href="#tee-body" fill="url(#tee-drape)"/>
+  <path d="M64 155L82 122L66 173L61 229ZM236 155L218 122L234 173L239 229ZM64 286L97 265L79 284L119 294Z" fill="#773e2a" opacity=".12"/>
+  <path d="M60 282Q150 294 240 282M60 286Q150 298 240 286M65 83L112 66M235 83L188 66" stroke="#925038" stroke-width="1.25" stroke-dasharray="2 1.5" fill="none"/>
+  <path d="M110 62Q150 70 190 62C180 111 120 111 110 62Z" fill="#d6bfa6" stroke="#884235"/>
+  <path d="M112 64Q150 73 188 64" fill="none" stroke="#893727" stroke-width="6"/>
+  <path d="M104 65L116 61C124 96 176 96 184 61L196 65C187 112 113 112 104 65Z" fill="#af4433" stroke="#893727"/>
+  <path d="M110 65C119 106 181 106 190 65" stroke="#db7860" fill="none" stroke-width="7" stroke-dasharray="1 2"/>
  </g>
- <g id="slot2" fill="#35384b" stroke="#141727">
-  <use href="#pants"/><use href="#pants" fill="url(#fold)"/><use href="#pants" fill="url(#cloth)"/>
-  <path fill="none" d="M78 32Q150 39 222 32M150 35V118M166 35V90Q166 103 150 105M113 35Q100 68 73 73M187 35Q200 68 227 73M110 68L97 346M190 68L203 346M58 338L136 341M242 338L164 341"/>
-  <circle cx="150" cy="26" r="4" fill="#af9367"/>
+
+ <!-- Straight-leg jeans with a curved waistband, coin pocket and stitched fly. -->
+ <g id="slot2">
+  <use href="#jeans-side"/><use href="#jeans-side" transform="translate(300) scale(-1 1)"/>
+  <path d="M91 41L116 43L113 51L101 46Z" fill="#385778" stroke="#172b45"/>
+  <path class="denim-seam" d="M92 43L115 45M153 38V105M168 38V80Q168 99 154 102M165 38V80Q165 96 154 99"/>
+  <path d="M150 33V108" stroke="#142943" stroke-width="3"/>
+  <path d="M88 14Q150 21 212 14L215 34Q150 41 85 34Z" fill="#294668" stroke="#142a46"/>
+  <path class="denim-seam" d="M89 17Q150 24 211 17M87 31Q150 38 213 31"/>
+  <use href="#jeans-loop" transform="translate(106 14) rotate(5)"/>
+  <use href="#jeans-loop" transform="translate(185 15) rotate(-5)"/>
+  <use href="#cloth-snap" transform="translate(150 27) scale(1.23)"/>
  </g>
 </svg>

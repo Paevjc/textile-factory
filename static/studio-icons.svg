@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#252d27" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+ <style>
+  /* Each background requests one decorative icon by its fragment. */
+  g{display:none}
+  g:target{display:inline}
+ </style>
+
+ <!-- A fabric flower for the wordmark and three pen strokes for the headline. -->
+ <g id="flower" fill="#e85730" stroke="none">
+  <ellipse cx="12" cy="12" rx="3.2" ry="12"/>
+  <ellipse cx="12" cy="12" rx="3.2" ry="12" transform="rotate(45 12 12)"/>
+  <ellipse cx="12" cy="12" rx="3.2" ry="12" transform="rotate(90 12 12)"/>
+  <ellipse cx="12" cy="12" rx="3.2" ry="12" transform="rotate(135 12 12)"/>
+  <circle cx="12" cy="12" r="2.35" fill="#fffaf3"/>
+ </g>
+ <g id="rays" fill="#e85730" stroke="none">
+  <path d="M3 13Q4 2 6 1Q8 0 8 3L5 13Q3 16 3 13M8 16Q16 5 19 6Q22 7 18 10L9 17Q7 18 8 16M11 21Q22 17 23 20Q24 22 19 22L11 23Q9 22 11 21"/>
+ </g>
+
+ <!-- Tabs keep their text labels, including the live Wardrobe count. -->
+ <g id="hanger">
+  <path d="M9.5 6a2.5 2.5 0 1 1 3.7 2.2Q12 9 12 10.5V11L2.7 17a1.4 1.4 0 0 0 .8 2.6h17a1.4 1.4 0 0 0 .8-2.6L12 11"/>
+ </g>
+ <g id="wardrobe">
+  <rect x="3.5" y="2.5" width="17" height="17.5" rx="2"/>
+  <path d="M12 3v17m-3-10v3m6-3v3M6 20v2m12-2v2"/>
+ </g>
+ <g id="scan">
+  <path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M3 12h18"/>
+ </g>
+
+ <!-- Builder actions, upload and camera placeholders. -->
+ <g id="heart">
+  <path d="M12 20S2.5 14.1 2.5 8.7A5.2 5.2 0 0 1 12 5.8a5.2 5.2 0 0 1 9.5 2.9C21.5 14.1 12 20 12 20Z"/>
+ </g>
+ <g id="spark">
+  <path d="M10 4c1.2 6.4 2.6 7.8 9 9-6.4 1.2-7.8 2.6-9 9-1.2-6.4-2.6-7.8-9-9 6.4-1.2 7.8-2.6 9-9ZM19 2v6m-3-3h6"/>
+ </g>
+ <g id="camera">
+  <path d="M3 7h3l2.5-3h7L18 7h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/>
+  <circle cx="12" cy="13" r="4"/>
+ </g>
+</svg>
