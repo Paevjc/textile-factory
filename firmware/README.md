@@ -2,11 +2,35 @@
 
 ## Classic ESP32-CAM
 
-A board marked ESP32-CAM on a CH340 USB serial carrier can use a different pin map from the XIAO ESP32-S3 Sense. A working COM port confirms serial access only. Check the processor, camera module and [Espressif camera pin definitions](https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/Camera/CameraWebServer/camera_pins.h) before selecting a board profile. Do not flash the XIAO sketch onto a classic ESP32-CAM.
+Use [esp32cam_motion](esp32cam_motion/esp32cam_motion.ino) for one fixed area per camera. This targets a classic ESP32, AI Thinker pin map, OV2640 and PSRAM. Confirm the [camera pin definitions](https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/Camera/CameraWebServer/camera_pins.h) on other boards. The sketch sends change events and has no streaming endpoint. Keep the app's manual live viewer disconnected for this board.
 
-The live viewer needs a compatible CameraWebServer running on the board. Verify a fresh JPEG and the stream independently. A list of stored photos does not confirm live capture. Preserve existing firmware and photos before replacing any installed program.
+**Preserve the board first.** The bench board contains an existing program and stored photos. Compilation requires no device. Before uploading firmware, obtain the owner's approval and preserve existing data privately. The [sensor check](../docs/VERIFICATION.md) left the original program installed. Use a non-personal test target for a first run.
 
-The [capture plan](../docs/CAMERA_CAPTURE_PLAN.md) describes a separate proposed mode that checks each area locally and uploads only selected scenes. The two examples below describe the existing XIAO integration.
+### Build and pair
+
+1. Use Arduino-ESP32 3.3.13 and the **AI Thinker ESP32-CAM** profile with PSRAM. Open the sketch in Arduino IDE or compile from a checkout path without apostrophes using `arduino-cli compile --fqbn esp32:esp32:esp32cam firmware/esp32cam_motion`. After preserving existing contents, upload to the correct board and port with the IDE.
+2. Start the [Python app](../README.md#quick-start-no-hardware-no-credentials) in a fresh terminal on a trusted isolated LAN. Use the following PowerShell settings to run offline with a separate local test database. Camera LAN mode accepts only paired event uploads from other machines. Keep the port off the public internet. HTTP carries images and pairing tokens in clear text.
+
+   ```powershell
+   $env:TEXTILE_MODE = "offline"
+   $env:TEXTILE_CAMERA_LAN = "1"
+   $env:TEXTILE_DATA_DIR = "artifacts/bench"
+   python -m textile
+   ```
+
+3. On the server computer open [the local app](http://127.0.0.1:8000). Use **Main rail** for hanging clothes. For folded clothes add a shelf in **Wardrobe** with **Camera visible** checked. The sample **Top shelf** and **Drawer** start hidden. Aim each device at a single area in even lighting, away from people and mirrors.
+4. Choose **Scan → Automatic cameras → Enable uploads** for one area. Replace `<LAN-IP>` in the displayed URL with the **server computer's private IPv4 address**. Keep the port and path. The token is displayed once and works for this area only. Repeat with a distinct token for each additional camera.
+5. In a private 115200 baud serial console with newline enabled, enter four lines in order at the prompts. Enter the Wi-Fi name, Wi-Fi password, complete HTTP upload URL and area token. Use a 2.4 GHz network reachable from the server. Never include the token in the URL, source, logs or screenshots. Choose **Hide token** after copying it.
+6. Wait for `Baseline saved on device.` Leave the target still, then move it and wait at least seven seconds. Check the serial HTTP status and **Refresh cameras**. A successful delivery returns 200. Open **Review** to compare Before, optional Movement and After offline. An enabled area indicates permission to upload, not a live connection.
+
+### What to test
+
+- [Capture timing](../docs/CAMERA_CAPTURE_PLAN.md) uses VGA JPEGs and an 80 × 60 local grayscale comparison. A significant change starts a 500 ms sampling loop. Two stable seconds finish it. A covered lens or 15 seconds of continuous movement causes a 15-second pause. The detector compares again with its original baseline.
+- The device keeps one event in RAM. Uploading and waiting for the response pause sampling. Transient failures get up to three attempts total with the same UUID and images. A response can take up to 135 seconds per attempt. HTTP 403 usually means the area or token needs checking. HTTP 502 indicates analysis failed. A prolonged outage or reboot can lose changes.
+- Send `reset` over serial after moving the camera or after a final failed delivery. This discards the old comparison and learns a fresh baseline. Check the last event and reconcile any missed changes manually first. Restart the board to enter new credentials. A backend restart clears every pairing, so re-enable each area and enter its new token on the corresponding board.
+- The first local baseline does not enroll garments. Start with one full-item photo per garment. If a hand blocks the change or something stays hidden under a stack, use manual review or a phone scan. Keep cloud mode off for automated tests. See [handover](../AGENTS.md#camera-testing-and-handover) for the test matrix.
+
+## XIAO ESP32-S3 Sense alternatives
 
 ## Option A — Live preview (recommended)
 

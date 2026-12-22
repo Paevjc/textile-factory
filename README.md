@@ -28,6 +28,7 @@ Set runtime environment variables via your shell or secret manager:
 | TEXTILE_MODE | `cloud` enables the Astra adapter; default offline |
 | OPENAI_API_KEY | Supply privately at runtime (required only in cloud mode) |
 | TEXTILE_AUTO_CONFIDENCE | Unset: cloud proposals require review; after calibration set a cutoff in (0,1] to allow validated high-confidence actions |
+| TEXTILE_CAMERA_LAN | `1` binds all IPv4 interfaces for paired event uploads and keeps other routes local. Overrides TEXTILE_HOST when using `python -m textile`. |
 | TEXTILE_HOST | Default `127.0.0.1`; use LAN binding only on a trusted private network |
 | TEXTILE_PORT | Default 8000 |
 | TEXTILE_DATA_DIR | Default `data`; independent local persistent directory |
@@ -40,9 +41,17 @@ python -m textile
 
 The API uses GPT-6.3 Astra via structured Responses API output, then validates references, evidence, confidence, timestamps, and destination area before mutation. Actual model access, accuracy, latency and cost require testing with an authorized account. Confidence is not a calibrated probability. The model receives catalog records for both available and out garments; this baseline caps context at 40 garments and 20 pending questions. A request beyond the cap fails rather than silently excluding identities. Recommendation ranks prevalidated candidates; invalid or unavailable selections cannot be returned.
 
+## Automatic ESP32-CAM tracking
+
+Start with one full photo per garment. Aim one classic ESP32-CAM at a rail or folded shelf. Add a separate camera-visible storage area for each additional camera. Use **Scan → Automatic cameras** to pair devices. See [firmware setup and first test](firmware/README.md#classic-esp32-cam) and [the illustrated timing example](docs/CAMERA_CAPTURE_PLAN.md#example-with-a-shirt-on-the-rail).
+
+Each board checks its own view every five seconds. Motion triggers faster local checks. After two stable seconds, a lasting change sends **one batch of two or three photos**. Idle checks and transient changes send nothing. **Review** shows the sequence offline. In cloud mode, enabling an area authorizes automatic analysis of its batches with wardrobe references. Missing garments alone cannot trigger an automatic removal. Only explicit outfit confirmation creates wear history.
+
+For the hardware trial, use `TEXTILE_CAMERA_LAN=1` on an isolated trusted network. Run the UI on the server computer at [127.0.0.1:8000](http://127.0.0.1:8000). Camera tokens are held in memory and expire on server restart. HTTP is unencrypted. Keep personal photos and runtime data out of Git.
+
 ## ESP32 live camera
 
-See the [camera capture plan](docs/CAMERA_CAPTURE_PLAN.md) for the proposed five-second checks, one camera per area and the photo count per change. The current live preview requires an explicit snapshot.
+This separate manual viewer requires an explicit snapshot. It needs CameraWebServer firmware.
 
 **Check the board first.** The following setup and the reference sketch target a XIAO ESP32-S3 Sense. For a classic ESP32-CAM on a USB serial carrier, see the [board notes](firmware/README.md#classic-esp32-cam) before choosing firmware.
 
