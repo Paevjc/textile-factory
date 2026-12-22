@@ -18,7 +18,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  const nodes={"#panel":panel,"#mode":mode,"#message":msg,"#add":new Element("button")},requests=[];
  const state={areas:[],garments:[],reviews:[],suggestions:[],favorites:[],plans:[],history:[]};
  let live={connected:false,streaming:false,frame_ready:false,error:null},tracking={enabled:false,processing:false,message:"Tracking stopped",frame_count:0,event_id:null,result:null};
- let consent=false,question="",revoked=[],timers=new Map();
+ let consent=false,question="",revoked=[],timers=new Map(),configuredModel="gpt-6.1-terra";
  const context=vm.createContext({
   window:{confirm:text=>{question=text;return consent}},location:{port:"8001"},
   document:{querySelector:s=>nodes[s],querySelectorAll:()=>nav,createElement:tag=>new Element(tag)},
@@ -28,7 +28,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   console,setInterval:(fn,ms)=>{timers.set(ms,fn);return ms},clearInterval:ms=>timers.delete(ms),
   fetch:async(url,opts={})=>{
    requests.push({url,body:opts.body,method:opts.method});let value=structuredClone(state);
-   if(url==="/health")value={mode:"cloud",model:"gpt-6.1-terra",track_limit:12};
+   if(url==="/health")value={mode:configuredModel?"cloud":"offline",model:configuredModel,track_limit:12};
    if(url==="/api/garments/preview")return {ok:true,blob:async()=>({})};
    if(url==="/api/garments/import-references"){
     state.garments.push({id:"shirt1",category:"shirt",color:"Plaid",availability:"available",ref:"images/shirt.jpg",art:"images/shirt.png"});
@@ -40,8 +40,18 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
    if(url==="/api/live-camera/stop"){live.streaming=false;live.frame_ready=false;tracking.enabled=false;value={...live}}
    if(url==="/api/live-camera/disconnect"){live.connected=false;value={...live}}
    if(url==="/api/live-camera/tracking")value={...tracking};
-   if(url==="/api/live-camera/tracking/start"){tracking.enabled=true;tracking.message="Monitoring";value={...tracking}}
+   if(url==="/api/live-camera/tracking/start"){
+    tracking={enabled:true,model:JSON.parse(opts.body).model,message:"Monitoring",event_id:null,frame_count:0,result:null};
+    value={...tracking}
+   }
    if(url==="/api/live-camera/tracking/stop"){tracking.enabled=false;value={...tracking}}
+   // Resolve simulated reviews without accessing the camera or a provider.
+   if(url.startsWith("/api/live-camera/tracking/reviews/")){
+    const {action,garment_id}=JSON.parse(opts.body);
+    if(action!=="dismiss")state.garments.find(g=>g.id===garment_id).availability=action==="remove"?"out":"available";
+    state.tracking_reviews=state.tracking_reviews.filter(r=>r.event_id!==url.split("/").pop());
+    value={ok:true}
+   }
    return {ok:true,json:async()=>value}
   }
  });
@@ -61,21 +71,71 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  const image=find(panel,n=>n.alt==="Live wardrobe camera feed");assert(image.src.startsWith("/api/live-camera/stream?"));
  live.streaming=true;live.frame_ready=true;live.last_frame_at=new Date().toISOString();
  await timers.get(1000)();
- const arm=byText(panel,"Start removal tracking");assert(!arm.disabled);
+ // Keep a configured override while offering both requested model choices.
+ const arm=byText(panel,"Start tracking"),model=byLabel(panel,"Tracking model");
+ assert(!arm.disabled);assert.equal(model.value,"gpt-6.1-terra");
+ assert.deepEqual(model.children.map(n=>n.value),["gpt-6.1-terra","gpt-6.2-sol","gpt-6.3-astra"]);
  await arm.onclick();assert(question.includes("gpt-6.1-terra"));
  assert(!requests.some(r=>r.url==="/api/live-camera/tracking/start"));
+ model.value="gpt-6.2-sol";model.onchange();
  consent=true;await arm.onclick();assert(tracking.enabled);assert(image.src);
+ assert(question.includes("gpt-6.2-sol")&&question.includes("removals")&&question.includes("returns"));
+ assert.equal(tracking.model,"gpt-6.2-sol");assert(model.disabled);
+ await byText(panel,"Stop tracking").onclick();assert(!model.disabled);
+ model.value="gpt-6.3-astra";model.onchange();await arm.onclick();
+ assert(question.includes("gpt-6.3-astra"));assert.equal(tracking.model,"gpt-6.3-astra");assert(model.disabled);
+ assert.equal(mode.textContent,"Cloud · gpt-6.3-astra");
  tracking.motion={baseline_ready:true,raw_change_percent:13.2,change_percent:1.1,shift_x:2,shift_y:1,stable_seconds:1.3,movement_seconds:0};
  await timers.get(1000)();assert(byText(panel,"Baseline: Ready · Image change: 13.2% raw / 1.1% after shake correction · Stable: 1.3 s · Motion: 0 s"));
  assert(!requests.some(r=>r.url==="/api/live-camera/snapshot"));
  Object.assign(tracking,{event_id:"test-event",frame_count:3,processing:true,result:null});
- await timers.get(1000)();assert(byText(panel,"Before")&&byText(panel,"During")&&byText(panel,"After"));
+ await timers.get(1000)();assert(byText(panel,"Baseline")&&byText(panel,"Movement")&&byText(panel,"Settled change"));
  assert(find(panel,n=>n.src==="/api/live-camera/tracking/frame/test-event/1"));
  state.garments[0].availability="out";
  tracking.processing=false;tracking.result={status:"removed",reason:"Plaid shirt marked unavailable.",garment_id:"shirt1"};
  await timers.get(1000)();assert(byText(panel,"Plaid shirt marked unavailable."));assert(byText(panel,"Unavailable"));assert(image.src);
+ // A two-picture return must show a settled image in the second position.
+ state.garments[0].availability="available";
+ Object.assign(tracking,{event_id:"return-event",frame_count:2,result:{status:"returned",reason:"Shirt returned.",garment_id:"shirt1"}});
+ await timers.get(1000)();assert(byText(panel,"Baseline"));assert(!byText(panel,"Movement"));assert(byText(panel,"Available"));
+ assert.equal(find(panel,n=>n.alt==="Settled change event frame").src,"/api/live-camera/tracking/frame/return-event/1");
+ // An ambiguous event with no suggested identity must still surface in Wardrobe.
+ const review={event_id:"pending",captured_at:new Date().toISOString(),reason:"Similar shirts",action:null,garment_id:null,candidates:["shirt1"]};
+ state.tracking_reviews=[review];
+ Object.assign(tracking,{event_id:review.event_id,result:{status:"review",reason:review.reason,garment_id:null}});
+ await timers.get(1000)();assert.equal(catalogTab.textContent,"Wardrobe (1)");
+ assert(find(panel,n=>n.textContent.startsWith("Check pending changes")));assert(image.src);
  await catalogTab.onclick();assert(!image.src);assert(!timers.has(1000));assert(!tracking.enabled);
+ assert.equal(mode.textContent,"Cloud · gpt-6.1-terra");
+ assert(byText(panel,"Pending changes"));assert(byText(panel,"Confirm change").disabled);
+ const choice=byLabel(panel,"Garment");choice.value="shirt1";choice.onchange();
+ assert(find(panel,n=>n.alt==="Front photo of Plaid shirt"));
+ await byText(panel,"Confirm removal").onclick();
+ assert.equal(catalogTab.textContent,"Wardrobe");assert(byText(panel,"Unavailable"));
+ // Pending changes refresh even if the available catalog has not changed.
+ state.tracking_reviews=[{...review,event_id:"put-back",action:"return",garment_id:"shirt1"}];
+ await timers.get(3000)();await byText(panel,"Confirm return").onclick();assert(byText(panel,"Available"));
+ state.tracking_reviews=[{...review,event_id:"dismiss-event"}];
+ await timers.get(3000)();await byText(panel,"Dismiss").onclick();assert(byText(panel,"Available"));
+ const resolutions=requests.filter(r=>r.url.startsWith("/api/live-camera/tracking/reviews/"));
+ assert.deepEqual(resolutions.map(r=>[r.method,r.url.split("/").pop(),JSON.parse(r.body)]),[
+   ["POST","pending",{action:"remove",garment_id:"shirt1"}],
+   ["POST","put-back",{action:"return",garment_id:"shirt1"}],
+   ["POST","dismiss-event",{action:"dismiss",garment_id:null}]
+ ]);
+ // A configured Sol server should show just two choices, and returning to Scan
+ // should remember this page's selection. Offline mode never arms a request.
+ configuredModel="gpt-6.2-sol";
+ await byText(panel,"Mark unavailable").onclick();
  assert(byText(panel,"Unavailable"));await byText(panel,"Mark available").onclick();assert(byText(panel,"Available"));
  await outfitTab.onclick();assert(byText(panel,"shirt"));
- console.log("PASS: three tabs, enrollment, reference import, explicit tracking consent, Before/During/After, inventory refresh, manual recovery, preview cleanup");
+ await scanTab.onclick();await flush();
+ const nextModel=byLabel(panel,"Tracking model");
+ assert.deepEqual(nextModel.children.map(n=>n.value),["gpt-6.2-sol","gpt-6.3-astra"]);
+ assert.equal(nextModel.value,"gpt-6.3-astra");
+ Object.assign(tracking,{enabled:false,processing:true});await timers.get(1000)();assert(nextModel.disabled);
+ tracking.processing=false;await catalogTab.onclick();configuredModel=null;
+ await byText(panel,"Mark unavailable").onclick();await scanTab.onclick();await flush();
+ assert.equal(mode.textContent,"Local mode");assert(!byLabel(panel,"Tracking model"));assert(byText(panel,"Start tracking").disabled);
+ console.log("PASS: three tabs, enrollment, model selection, tracking consent, baseline pairs and triplets, removals, returns, confirmations, corrections and preview cleanup");
 })().catch(error=>{console.error(error);process.exitCode=1});

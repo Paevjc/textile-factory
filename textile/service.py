@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from datetime import datetime, timezone, date, timedelta
 from uuid import uuid4
 from PIL import Image, ImageOps
-from .schemas import Proposal, RemovalDecision, now, timestamp
+from .schemas import Proposal, TrackingDecision, now, timestamp
 from .store import Store, records, decoded
 from .flats import illustration, signature, nearest, changed_view
 
@@ -55,6 +55,7 @@ class Wardrobe:
     def state(self):
         with self.store.tx() as c:
             return {"areas":records(c.execute("SELECT * FROM areas ORDER BY name")),
+             "tracking_reviews":self._tracking_reviews(c),
              "garments":records(c.execute("""SELECT g.*,i.art,i.swatch,h.description AS scene_hint,
                  (SELECT count(*) FROM examples e WHERE e.garment_id=g.id AND e.kind='confirmed') AS learned
                  FROM active_garments g LEFT JOIN illustrations i ON i.garment_id=g.id
@@ -138,56 +139,123 @@ class Wardrobe:
         if p.candidates: p.reason+=" Possible colour matches, closest first."
         return views,[p]
 
-    def track_removal(self, capture_id, area_id, captured_at, raw_frames):
-        """Live tracking is a removal-only path. Persist event/decision, not the preview photos."""
+    def _tracking_references(self,c,area,cutoff):
+        """Include known returns even when every matching garment is currently out."""
+        return records(c.execute("""SELECT * FROM active_garments
+            WHERE ref IS NOT NULL AND updated_at<=? AND (availability='out' OR
+              (availability='available' AND (?='auto' OR area_id IN (?, 'auto'))))
+            ORDER BY id""",(cutoff,area,area)))
+
+    def _tracking_reviews(self,c):
+        """Expose pending decisions without keeping camera photos or stale choices."""
+        pending=[]
+        for row in c.execute("""SELECT id,captured_at,result FROM live_removals
+                WHERE json_extract(result,'$.status')='review' ORDER BY captured_at DESC"""):
+            item=json.loads(row["result"])
+            eligible=self._tracking_references(c,item["area_id"],item["changed_at"])
+            ids=[g["id"] for g in eligible if g["id"] in item["candidates"]]
+            if ids and (item["garment_id"] is None or item["garment_id"] in ids):
+                pending.append(dict(item,event_id=row["id"],captured_at=row["captured_at"],candidates=ids))
+        return pending
+
+    def _record_change(self,c,event_id,area,at,garment,action,reason):
+        """Apply only the direction compatible with the garment's recorded state."""
+        returned=action=="return"
+        expected="out" if returned else "available"
+        if garment["availability"]!=expected:
+            raise ValueError("Garment availability has changed. Refresh the wardrobe.")
+        gid=garment["id"]
+        self._transition(c,gid,"present" if returned else "remove",area if returned else None,
+                         at,reason,event_id)
+        name=garment["color"]+" "+garment["category"]
+        return {"status":"returned" if returned else "removed","garment_id":gid,
+                "reason":name+(" marked available." if returned else " marked unavailable.")}
+
+    def resolve_tracking(self,event_id,action,gid):
+        """Confirm a pending event at its observation time, never over a later edit."""
+        with self.lock,self.store.tx() as c:
+            row=c.execute("SELECT captured_at,result FROM live_removals WHERE id=?",(event_id,)).fetchone()
+            if not row or (item:=json.loads(row["result"]))["status"]!="review":
+                raise ValueError("This change is no longer awaiting confirmation.")
+            if action=="dismiss":
+                result={"status":"dismissed","garment_id":None,"reason":"Inventory unchanged."}
+            else:
+                eligible=self._tracking_references(c,item["area_id"],item["changed_at"])
+                garment=next((g for g in eligible if g["id"]==gid),None)
+                if action not in ("remove","return") or gid not in item["candidates"] or not garment:
+                    raise ValueError("This garment is no longer eligible. Refresh the wardrobe.")
+                result=self._record_change(c,event_id,item["area_id"],row["captured_at"],
+                                           garment,action,"Confirmed camera change")
+            c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),event_id))
+            return result
+
+    def _apply_tracking(self,c,event_id,area,at,cutoff,garments,decision,has_motion):
+        """Check identity, chronology and frame-specific evidence before updating SQLite."""
+        unchanged={"status":"unchanged","reason":"No supported change. Inventory unchanged.","garment_id":None}
+        if not decision.same_view or decision.action=="unchanged": return unchanged
+        # A manual correction or deletion during inference takes precedence.
+        current={g["id"]:g for g in self._tracking_references(c,area,cutoff)}
+        eligible={g["id"]:g for g in garments if current.get(g["id"])==g}
+        gid=decision.garment_id
+        if not eligible or (gid is not None and gid not in eligible): return unchanged
+        garment=eligible.get(gid)
+        leaving=decision.evidence=="carried_out_in_final" or (has_motion and decision.evidence=="leaving_in_motion")
+        if garment and decision.confidence>=self.track_threshold:
+            remove=decision.action=="remove" and garment["availability"]=="available" and leaving
+            returned=(decision.action=="return" and garment["availability"]=="out"
+                      and decision.evidence=="stored_in_final")
+            if remove or returned:
+                return self._record_change(c,event_id,area,at,garment,decision.action,
+                                           "Live tracking: "+decision.reason[:240])
+        # Save the limited choice set and observation time for later confirmation.
+        return {"status":"review","reason":"Check this change in Wardrobe. Inventory unchanged.",
+                "garment_id":gid,"action":decision.action if decision.action!="review" else None,
+                "area_id":area,"changed_at":cutoff,"candidates":list(eligible)}
+
+    def track_change(self, capture_id, area_id, captured_at, raw_frames, *, changed_at=None, model=None):
+        """Reserve once, compare outside the write lock, then commit the result and event together."""
         from .tracking import valid_sequence
         at=timestamp(captured_at)
+        cutoff=timestamp(changed_at) if changed_at else at
+        if cutoff>at or datetime.fromisoformat(at)>datetime.now(timezone.utc)+timedelta(minutes=5):
+            raise ValueError("invalid camera event time")
         photos=[jpeg(raw) for raw in raw_frames]
-        digest=hashlib.sha256(dump([area_id,at]+[hashlib.sha256(p).hexdigest() for p in photos]).encode()).hexdigest()
-        def outcome(status, reason, garment_id=None):
-            return {"status":status,"reason":reason,"garment_id":garment_id}
+        digest=hashlib.sha256(dump([area_id,at,cutoff]+[hashlib.sha256(p).hexdigest() for p in photos]).encode()).hexdigest()
+        def outcome(status,reason):
+            return {"status":status,"reason":reason,"garment_id":None}
         if not valid_sequence(photos):
-            return outcome("unchanged","No comparable before/during/after evidence. Inventory unchanged.")
+            return outcome("unchanged","No comparable settled change. Inventory unchanged.")
         if not self.model:
             return outcome("unconfigured","Cloud tracking is not configured.")
-        with self.lock:
-            with self.store.tx() as c:
-                prior=c.execute("SELECT digest,result FROM live_removals WHERE id=?",(capture_id,)).fetchone()
-                if prior:
-                    if prior["digest"]!=digest: raise ValueError("capture ID reused for a different sequence")
-                    return json.loads(prior["result"])
-                if not c.execute("SELECT 1 FROM areas WHERE id=? AND visible=1",(area_id,)).fetchone():
-                    raise ValueError("invalid camera area")
-                garments=records(c.execute("""SELECT * FROM active_garments
-                    WHERE availability='available' AND ref IS NOT NULL AND updated_at<=?
-                    AND (?='auto' OR area_id IN (?, 'auto')) ORDER BY id""",(at,area_id,area_id)))
-                if not garments: return outcome("unchanged","No available reference garments to match.")
-                if len(garments)>20:
-                    return outcome("limit","Live tracker supports up to 20 available references; no request was sent.")
-                since=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
-                if c.execute("SELECT count(*) FROM live_removals WHERE attempted_at>=?",(since,)).fetchone()[0]>=self.track_limit:
-                    return outcome("limit","Hourly cloud event limit reached. Tracking stopped.")
-                # Reserve an attempt before sending; repeated UUIDs and restarts cannot repeat paid work.
-                c.execute("INSERT INTO live_removals VALUES(?,?,?,?,?)",
-                          (capture_id,at,digest,now(),dump(outcome("failed","Analysis interrupted. Start a new event."))))
-            try:
-                decision=RemovalDecision.model_validate(self.model.detect_removal(photos,garments,self.store.root))
-                known={g["id"]:g for g in garments}
-                gid=decision.garment_id
-                result=outcome("unchanged","No uniquely supported removal. Inventory unchanged.")
-                with self.store.tx() as c:
-                    if decision.same_view and decision.observed_removal and gid in known and decision.confidence>=self.track_threshold:
-                        current=c.execute("SELECT * FROM active_garments WHERE id=?",(gid,)).fetchone()
-                        if current and current["availability"]=="available" and current["updated_at"]<=at:
-                            self._transition(c,gid,"remove",None,at,"Live tracking: "+decision.reason[:240],capture_id)
-                            result=outcome("removed",known[gid]["color"]+" "+known[gid]["category"]+" marked unavailable.",gid)
-                    c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),capture_id))
-                return result
-            except Exception:
-                result=outcome("failed","Cloud analysis failed. Tracking stopped; inventory unchanged.")
-                with self.store.tx() as c:
-                    c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),capture_id))
-                return result
+        with self.store.tx() as c:
+            prior=c.execute("SELECT digest,result FROM live_removals WHERE id=?",(capture_id,)).fetchone()
+            if prior:
+                if prior["digest"]!=digest: raise ValueError("capture ID reused for a different sequence")
+                return json.loads(prior["result"])
+            if not c.execute("SELECT 1 FROM areas WHERE id=? AND visible=1",(area_id,)).fetchone():
+                raise ValueError("invalid camera area")
+            garments=self._tracking_references(c,area_id,cutoff)
+            if not garments: return outcome("unchanged","No eligible garment references to match.")
+            if len(garments)>20:
+                return outcome("limit","Live tracking supports up to 20 references. No request was sent.")
+            since=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+            if c.execute("SELECT count(*) FROM live_removals WHERE attempted_at>=?",(since,)).fetchone()[0]>=self.track_limit:
+                return outcome("limit","Hourly cloud event limit reached. Tracking stopped.")
+            # Reuse the original table so upgrades retain their rolling budget and event history.
+            c.execute("INSERT INTO live_removals VALUES(?,?,?,?,?)",
+                      (capture_id,at,digest,now(),dump(outcome("failed","Analysis interrupted. Start a new event."))))
+        try:
+            response=self.model.compare_wardrobe(photos,garments,self.store.root,model=model)
+            decision=TrackingDecision.model_validate(response)
+        except Exception:
+            decision=None
+        with self.store.tx() as c:
+            if decision is None:
+                result=outcome("failed","Cloud analysis failed. Tracking stopped. Inventory unchanged.")
+            else:
+                result=self._apply_tracking(c,capture_id,area_id,at,cutoff,garments,decision,len(photos)==3)
+            c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),capture_id))
+            return result
 
     def set_availability(self,g,available):
         with self.lock,self.store.tx() as c:

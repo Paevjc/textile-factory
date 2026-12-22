@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
@@ -15,7 +16,7 @@ from PIL import Image, ImageDraw, ImageChops
 from textile.api import create_app
 from textile.camera import Frame
 from textile.models import Astra, MODEL
-from textile.schemas import RemovalDecision, now
+from textile.schemas import TrackingDecision, now
 from textile.service import Wardrobe
 from textile.tracking import SequenceDetector, LiveTracker, compare, thumbnail, valid_sequence
 
@@ -54,7 +55,7 @@ class DetectorTests(unittest.TestCase):
         self.assertFalse(valid_sequence([BEFORE,BEFORE,AFTER]))
         self.assertFalse(valid_sequence([BEFORE,DURING,BEFORE]))
         d.reset()
-        samples=[(BEFORE,0),(BEFORE,1),(DURING,1.25),(AFTER,1.5),(AFTER,2),(AFTER,3.5)]
+        samples=[(BEFORE,0),(BEFORE,1),(DURING,1.25),(AFTER,1.5),(AFTER,2),(AFTER,3),(AFTER,3.5)]
         events=[v for raw,t in samples if (v:=d.sample(frame(raw,t)))]
         self.assertEqual(len(events),1)
         self.assertEqual([f.image for f in events[0]],[BEFORE,DURING,AFTER])
@@ -78,7 +79,7 @@ class DetectorTests(unittest.TestCase):
         d=SequenceDetector()
         samples=[(BEFORE,0,0,0),(BEFORE,4,4,.5),(BEFORE,-4,4,1),
                  (DURING,8,0,1.25),(AFTER,-4,0,1.5),
-                 (AFTER,4,0,2),(AFTER,-4,-4,3.5),(AFTER,4,4,4)]
+                 (AFTER,4,0,2),(AFTER,0,0,3),(AFTER,-4,-4,3.5),(AFTER,4,4,4)]
         events=[]
         for raw,dx,dy,t in samples:
             result=d.sample(frame(shifted(raw,dx,dy),t))
@@ -93,10 +94,44 @@ class DetectorTests(unittest.TestCase):
                       (shifted(BEFORE,40,20),5)]:
             self.assertIsNone(d.sample(frame(raw,t)))
 
-    def test_missing_middle_does_not_trigger(self):
+    def test_stall_does_not_count_as_stable_time(self):
         d=SequenceDetector()
         for raw,t in [(BEFORE,0),(BEFORE,1),(AFTER,1.25),(AFTER,4),(AFTER,5)]:
             self.assertIsNone(d.sample(frame(raw,t)))
+        self.assertEqual([f.image for f in d.sample(frame(AFTER,6))],[BEFORE,AFTER])
+
+    def test_fast_changes_roll_forward_once_in_both_directions(self):
+        # A quick pickup may occur entirely between two camera samples.
+        d=SequenceDetector()
+        sequence=[BEFORE]*6+[AFTER]*14+[BEFORE]*14
+        events=[event for i,raw in enumerate(sequence) if (event:=d.sample(frame(raw,i*.25)))]
+        self.assertEqual([[f.image for f in e] for e in events],[[BEFORE,AFTER],[AFTER,BEFORE]])
+        self.assertTrue(d.metrics["baseline_ready"])
+        self.assertTrue(valid_sequence([BEFORE,AFTER]))
+        self.assertFalse(valid_sequence([BEFORE,BEFORE]))
+
+    def test_small_persistent_deviation_and_transient_browsing(self):
+        # A small folded item may occupy less than the previous 5% trigger area.
+        with Image.open(io.BytesIO(AFTER)) as image:
+            ImageDraw.Draw(image).rectangle((45,65,77,123),fill="#dddddd")
+            buf=io.BytesIO();image.save(buf,"JPEG")
+        small=buf.getvalue()
+        delta=compare(thumbnail(small),thumbnail(AFTER)).changed
+        self.assertTrue(.025<=delta<.05)
+        d=SequenceDetector()
+        sequence=[small]*6+[AFTER]*4+[small]*12+[AFTER]*12
+        events=[event for i,raw in enumerate(sequence) if (event:=d.sample(frame(raw,i*.25)))]
+        self.assertEqual([[f.image for f in e] for e in events],[[small,AFTER]])
+
+    def test_obscured_view_and_uniform_brightness_do_not_trigger(self):
+        # Losing the view breaks continuity. A new baseline needs fresh samples.
+        with Image.open(io.BytesIO(BEFORE)) as image:
+            light=io.BytesIO();image.point(lambda v:min(v+30,255)).save(light,"JPEG")
+            dark=io.BytesIO();Image.new("RGB",image.size,"black").save(dark,"JPEG")
+        d=SequenceDetector()
+        sequence=[BEFORE]*6+[light.getvalue()]*11+[dark.getvalue()]+[AFTER]*14
+        for i,raw in enumerate(sequence):
+            self.assertIsNone(d.sample(frame(raw,i*.25)))
 
 
 class TrackingTests(unittest.TestCase):
@@ -105,18 +140,18 @@ class TrackingTests(unittest.TestCase):
         self.model=Mock()
         self.w=Wardrobe(self.tmp.name,self.model)
         self.g=self.w.enroll(BEFORE,"shirt","White","auto",0)
-        self.model.detect_removal.return_value=RemovalDecision(same_view=True,observed_removal=True,
+        self.model.compare_wardrobe.return_value=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",
             garment_id=self.g,confidence=.99,reason="Observed movement")
 
     def capture(self,id=None,at=None,frames=None):
-        return self.w.track_removal(id or str(uuid4()),"auto",at or now(),frames or [BEFORE,DURING,AFTER])
+        return self.w.track_change(id or str(uuid4()),"auto",at or now(),frames or [BEFORE,DURING,AFTER])
 
     def test_removal_idempotent_manual_restore(self):
         event=str(uuid4());at=now()
         self.assertEqual(self.capture(event,at)["status"],"removed")
         self.assertEqual(self.w.state()["garments"][0]["availability"],"out")
         self.assertEqual(self.capture(event,at)["status"],"removed")
-        self.model.detect_removal.assert_called_once()
+        self.model.compare_wardrobe.assert_called_once()
         self.assertFalse(self.w.state()["history"])
         self.assertFalse(self.w.state()["reviews"])
         self.w.set_availability(self.g,True)
@@ -125,33 +160,111 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 
     def test_invalid_evidence_never_charges(self):
+        self.assertEqual(self.capture(frames=[BEFORE,BEFORE])["status"],"unchanged")
+        self.assertEqual(self.capture(frames=[BEFORE,shifted(BEFORE,4,4)])["status"],"unchanged")
         self.assertEqual(self.capture(frames=[BEFORE,BEFORE,AFTER])["status"],"unchanged")
         self.assertEqual(self.capture(frames=[BEFORE,shifted(BEFORE,8,4),shifted(BEFORE,-8,-4)])["status"],"unchanged")
-        self.model.detect_removal.assert_not_called()
+        self.model.compare_wardrobe.assert_not_called()
+        self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
+
+    def test_pair_with_positive_evidence_then_return_when_all_out(self):
+        # A garment held outside the rail is stronger evidence than an empty gap.
+        decision=self.model.compare_wardrobe.return_value
+        self.model.compare_wardrobe.return_value=decision.model_copy(update={"evidence":"carried_out_in_final"})
+        self.assertEqual(self.capture(frames=[BEFORE,DURING])["status"],"removed")
+        self.model.compare_wardrobe.return_value=decision.model_copy(update={"action":"return","evidence":"stored_in_final"})
+        event=str(uuid4());at=now()
+        for _ in range(2):
+            self.assertEqual(self.capture(event,at,[AFTER,BEFORE])["status"],"returned")
+        self.assertEqual(self.model.compare_wardrobe.call_count,2)
+        state=self.w.state()
+        self.assertEqual(state["garments"][0]["availability"],"available")
+        self.assertEqual(state["garments"][0]["area_id"],"auto")
+        self.assertEqual(state["history"],[])
+        with self.w.store.tx() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM events WHERE capture_id=?",(event,)).fetchone()[0],1)
+
+    def test_motion_claim_on_pair_and_low_confidence_need_confirmation(self):
+        # No movement photograph exists. A confident assertion cannot supply it.
+        event=str(uuid4())
+        self.assertEqual(self.capture(event,frames=[BEFORE,AFTER])["status"],"review")
+        state=self.w.state()
+        self.assertEqual(state["garments"][0]["availability"],"available")
+        self.assertEqual(state["tracking_reviews"][0]["candidates"],[self.g])
+        w=Wardrobe(self.tmp.name,self.model)
+        self.assertEqual(w.state()["tracking_reviews"][0]["event_id"],event)
+        self.assertEqual(w.resolve_tracking(event,"remove",self.g)["status"],"removed")
+        with self.assertRaises(ValueError): w.resolve_tracking(event,"remove",self.g)
+        self.assertFalse(w.state()["tracking_reviews"])
+        self.model.compare_wardrobe.return_value=TrackingDecision(same_view=True,action="return",
+            evidence="stored_in_final",garment_id=self.g,confidence=.65,reason="Similar shirts")
+        event=str(uuid4())
+        self.assertEqual(self.capture(event,frames=[AFTER,BEFORE])["status"],"review")
+        self.assertEqual(w.state()["garments"][0]["availability"],"out")
+        self.assertEqual(w.resolve_tracking(event,"return",self.g)["status"],"returned")
+        self.assertFalse(w.state()["history"])
+
+    def test_stale_confirmation_and_malformed_model_result(self):
+        # Manual changes invalidate the outstanding suggestion, including after a restart.
+        event=str(uuid4())
+        self.assertEqual(self.capture(event,frames=[BEFORE,AFTER])["status"],"review")
+        self.w.set_availability(self.g,True)
+        self.assertFalse(self.w.state()["tracking_reviews"])
+        with self.assertRaises(ValueError): self.w.resolve_tracking(event,"remove",self.g)
+        self.model.compare_wardrobe.return_value=dict(self.model.compare_wardrobe.return_value.model_dump(),same_view="true")
+        self.assertEqual(self.capture()["status"],"failed")
+        self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
+
+    def test_manual_correction_during_settling_or_analysis_wins(self):
+        cutoff=now()
+        self.w.set_availability(self.g,True)
+        change=self.w.track_change(str(uuid4()),"auto",now(),[BEFORE,DURING,AFTER],changed_at=cutoff)
+        self.assertEqual(change["status"],"unchanged")
+        self.model.compare_wardrobe.assert_not_called()
+        def correct(*args,**kwargs):
+            self.w.set_availability(self.g,True)
+            return self.model.compare_wardrobe.return_value
+        self.model.compare_wardrobe.side_effect=correct
+        self.assertEqual(self.capture()["status"],"unchanged")
+        self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
+
+    def test_review_api_restricts_origin_candidates_and_direction(self):
+        # Resolve against the original choice set, never an ID enrolled afterwards.
+        event=str(uuid4())
+        self.capture(event,frames=[BEFORE,AFTER])
+        extra=self.w.enroll(DURING,"shirt","Grey","auto",0)
+        route=f"/api/live-camera/tracking/reviews/{event}"
+        with TestClient(create_app(self.tmp.name),base_url="http://127.0.0.1:8000",client=("127.0.0.1",1234)) as client:
+            payload={"action":"remove","garment_id":self.g}
+            self.assertEqual(client.post(route,json=payload,headers={"Origin":"https://untrusted.invalid"}).status_code,403)
+            self.assertEqual(client.post(route,json=dict(payload,garment_id=extra)).status_code,400)
+            self.assertEqual(client.post(route,json=dict(payload,action="return")).status_code,400)
+            self.assertEqual(client.post(route,json={"action":"dismiss"}).status_code,200)
+            self.assertFalse(client.get("/api/state").json()["tracking_reviews"])
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 
     def test_uncertain_unknown_reframed_and_stale_no_change(self):
-        for changes in ({"confidence":.5},{"same_view":False},{"observed_removal":False},{"garment_id":"invented"}):
-            decision=RemovalDecision(same_view=True,observed_removal=True,garment_id=self.g,confidence=.99,reason="Test")
-            self.model.detect_removal.return_value=decision.model_copy(update=changes)
+        for changes in ({"same_view":False},{"action":"unchanged"},{"garment_id":"invented"}):
+            decision=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",garment_id=self.g,confidence=.99,reason="Test")
+            self.model.compare_wardrobe.return_value=decision.model_copy(update=changes)
             self.assertEqual(self.capture()["status"],"unchanged")
         self.assertEqual(self.capture(at=(datetime.now(timezone.utc)-timedelta(days=1)).isoformat())["status"],"unchanged")
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 
     def test_hourly_budget_and_failed_attempts_persist(self):
         self.w.track_limit=1
-        self.model.detect_removal.side_effect=RuntimeError("mock failure")
+        self.model.compare_wardrobe.side_effect=RuntimeError("mock failure")
         self.assertEqual(self.capture()["status"],"failed")
         self.w=Wardrobe(self.tmp.name,self.model);self.w.track_limit=1
         self.assertEqual(self.capture()["status"],"limit")
-        self.model.detect_removal.assert_called_once()
+        self.model.compare_wardrobe.assert_called_once()
         self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 
     def test_compact_real_adapter_request(self):
         seen=[]
         def response(req):
             body=json.loads(req.content);seen.append(body)
-            decision=RemovalDecision(same_view=True,observed_removal=True,garment_id=self.g,confidence=.99,reason="Observed")
+            decision=TrackingDecision(same_view=True,action="remove",evidence="leaving_in_motion",garment_id=self.g,confidence=.99,reason="Observed")
             return httpx.Response(200,json={"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":decision.model_dump_json()}]}]})
         with patch.dict("os.environ",{"TEXTILE_MODEL":"gpt-6-luna"}),httpx.Client(transport=httpx.MockTransport(response)) as transport:
             self.w.model=Astra(transport)
@@ -164,6 +277,29 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(len(images),4)
         for image in images:
             self.assertLessEqual(max(Image.open(io.BytesIO(base64.b64decode(image["image_url"].split(",")[1]))).size),640)
+
+    def test_sol_and_astra_share_pair_contract_without_global_mutation(self):
+        """Check exact frame labels and per-session routing on a mock HTTP transport."""
+        seen=[]
+        def response(req):
+            seen.append(json.loads(req.content))
+            result=TrackingDecision(same_view=True,action="review",evidence="ambiguous",
+                                    garment_id=None,confidence=.4,reason="Two similar garments")
+            part={"type":"output_text","text":result.model_dump_json()}
+            return httpx.Response(200,json={"status":"completed","output":[{"type":"message","content":[part]}]})
+        self.assertEqual(MODEL,"gpt-6.2-sol")
+        with patch.dict("os.environ",{"TEXTILE_MODEL":MODEL}),httpx.Client(transport=httpx.MockTransport(response)) as client:
+            self.w.model=Astra(client)
+            for model in (None,"gpt-6.3-astra",None):
+                result=self.w.track_change(str(uuid4()),"auto",now(),[BEFORE,AFTER],model=model)
+                self.assertEqual(result["status"],"review")
+        self.assertEqual([r["model"] for r in seen],[MODEL,"gpt-6.3-astra",MODEL])
+        for request in seen:
+            parts=request["input"][0]["content"]
+            self.assertEqual([parts[1]["text"],parts[3]["text"]],["Baseline","Settled final"])
+            self.assertEqual(sum(p["type"]=="input_image" for p in parts),3)
+            self.assertTrue(request["text"]["format"]["strict"])
+            self.assertFalse(request["store"])
 
     def test_import_and_availability_api(self):
         with tempfile.TemporaryDirectory() as root:
@@ -180,13 +316,49 @@ class TrackingTests(unittest.TestCase):
 
 
 class TrackerLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_next_change_waits_for_slow_request_or_is_discarded_on_stop(self):
+        """A second change during analysis is bounded and cannot spend after disarming."""
+        for stop_early in (False,True):
+            camera=Mock();camera.active={};camera.area_id="auto"
+            raw=[BEFORE]*4+[AFTER]*5+[BEFORE]*5
+            samples=[frame(image,i*.5) for i,image in enumerate(raw)]
+            source=iter(samples)
+            camera.preview_frame.side_effect=lambda:next(source,samples[-1])
+            release=threading.Event()
+            def slow(*args,**kwargs):
+                release.wait(5)
+                return {"status":"unchanged","reason":"Test","garment_id":None}
+            w=Mock();w.model.model=MODEL;w.track_change.side_effect=slow
+            tracker=LiveTracker(camera,w)
+            with patch("textile.tracking.SAMPLE_SECONDS",.001):
+                with self.assertRaises(ValueError): tracker.start("unknown-model")
+                self.assertEqual(tracker.start("gpt-6.3-astra")["model"],"gpt-6.3-astra")
+                try:
+                    for _ in range(250):
+                        if tracker.detector.baseline and tracker.detector.baseline[0] is samples[-1]: break
+                        await asyncio.sleep(.01)
+                    self.assertIs(tracker.detector.baseline[0],samples[-1])
+                    self.assertEqual(w.track_change.call_count,1)
+                    if stop_early: tracker.stop()
+                    release.set()
+                    if not stop_early:
+                        for _ in range(100):
+                            if w.track_change.call_count==2: break
+                            await asyncio.sleep(.01)
+                        self.assertEqual(w.track_change.call_args.args[3],(AFTER,BEFORE))
+                        self.assertEqual(w.track_change.call_args.kwargs["model"],"gpt-6.3-astra")
+                finally:
+                    release.set();tracker.stop()
+                    await asyncio.wait_for(tracker.task,2)
+                self.assertEqual(w.track_change.call_count,1 if stop_early else 2)
+
     async def test_runs_one_batch_and_stops_when_preview_ends(self):
         camera=Mock();camera.active={};camera.area_id="auto"
         samples=iter([frame(BEFORE,0),frame(BEFORE,0),frame(BEFORE,1),frame(DURING,1.25),
-                      frame(AFTER,1.5),frame(AFTER,3.5)])
+                      frame(AFTER,1.5),frame(AFTER,2.5),frame(AFTER,3.5)])
         latest=frame(AFTER,3.5)
         camera.preview_frame.side_effect=lambda:next(samples,latest)
-        w=Mock();w.track_removal.return_value={"status":"removed","reason":"Removed","garment_id":"test"}
+        w=Mock();w.track_change.return_value={"status":"removed","reason":"Removed","garment_id":"test"}
         tracker=LiveTracker(camera,w)
         with patch("textile.tracking.SAMPLE_SECONDS",.001):
             tracker.start()
@@ -195,7 +367,7 @@ class TrackerLoopTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
             self.assertEqual(tracker.result["status"],"removed")
             self.assertEqual(tracker.frames,(BEFORE,DURING,AFTER))
-            w.track_removal.assert_called_once()
+            w.track_change.assert_called_once()
             camera.active=None
             await asyncio.wait_for(tracker.task,1)
             self.assertFalse(tracker.enabled)

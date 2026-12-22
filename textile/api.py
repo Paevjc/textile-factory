@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from .schemas import Area, Resolution, PutAway, Favorite, Plan, Wear, Suggestion, now, timestamp
 from .service import Wardrobe, MAX_BYTES, jpeg
 from .flats import illustration
-from .schemas import Category
+from .schemas import Category, TrackingStart, TrackingResolution
 from .models import Astra, MODEL
 from .demo import scenario, load_approved_shirts
 from .tracking import LiveTracker
@@ -114,10 +114,16 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     @app.get("/api/live-camera/tracking")
     async def tracking_status(): return JSONResponse(tracker.status(),headers={"Cache-Control":"no-store"})
     @app.post("/api/live-camera/tracking/start")
-    async def tracking_start(request:Request):
+    async def tracking_start(request:Request,config:TrackingStart | None=None):
         # Local console only; do not let a cross-site request arm paid monitoring.
         if not can_manage(request): raise HTTPException(403,"Start tracking from the local console")
-        return tracker.start()
+        return tracker.start(config.model if config else None)
+    @app.post("/api/live-camera/tracking/reviews/{event_id}")
+    def tracking_review(event_id:UUID,choice:TrackingResolution,request:Request):
+        """Only the local console can confirm a camera suggestion."""
+        if not can_manage(request): raise HTTPException(403,"Confirm changes from the local console")
+        gid=str(choice.garment_id) if choice.garment_id else None
+        return w.resolve_tracking(str(event_id),choice.action,gid)
     @app.post("/api/live-camera/tracking/stop")
     async def tracking_stop(): return tracker.stop()
     @app.get("/api/live-camera/tracking/frame/{event_id}/{index}")

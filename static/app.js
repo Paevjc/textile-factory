@@ -6,7 +6,8 @@ const E=(tag,text="",cls="")=>{const n=document.createElement(tag); n.textConten
  const slots=[["Layers",new Set(["jacket"])],["Tops",new Set(["shirt","t-shirt","polo","sweater"])],["Bottoms",new Set(["trousers","jeans","shorts"])]];
  const look=[undefined,undefined,undefined];
  let cleanupUpload;
-let cameraCleanup=null,cameraAddress="";
+let cameraCleanup=null,cameraAddress="",cameraModel="";
+const wardrobeTab=[...nav].find(b=>b.dataset.tab==="catalog");
 const msg=(text,ok=false)=>{const n=$("#message");n.textContent=text;n.className=ok?"success":""};
 // Camera pairing uses a bodyless POST. Keep ordinary reads as GETs.
 async function api(url,data,method=data===undefined?"GET":"POST"){
@@ -21,7 +22,38 @@ function input(type,value=""){let n=E("input");n.type=type;n.value=value;return 
 const garments=()=>state.garments, garment=id=>garments().find(g=>g.id===id), name=g=>g?g.color+" "+g.category:"Unknown";
  function photo(g,real=false){const a=E("article");if(g?.ref){const im=E("img");im.src="/"+(real?g.ref:g.art||g.ref);im.alt=name(g);im.loading="lazy";a.append(im)}a.append(E("h3",name(g)),E("p",g?.availability==="available"?"Available":g?.availability==="deleted"?"Archived":"Unavailable",g?.availability==="available"?"ok":"warn"));return a}
 function preview(ids){const grid=E("div","","preview");ids.filter(Boolean).forEach(id=>grid.append(photo(garment(id)||state.archived_garments?.find(g=>g.id===id))));return grid}
-function catalog(){panel.append(E("h2","Wardrobe catalog"));const grid=E("div","","grid");
+// A proposed identity is only a suggestion. Show the reference and the precise
+// inventory action before the user confirms, even after a page reload.
+function trackingReview(review){
+ const card=E("article","","tracking-review"),controls=E("div","","row"),reference=E("img");
+ const candidates=review.candidates.map(garment).filter(g=>g&&["available","out"].includes(g.availability));
+ const choices=candidates.map(g=>[g.id,name(g)+(g.availability==="available"?" · Available":" · Unavailable")]);
+ const suggestion=candidates.find(g=>g.id===review.garment_id);
+ const choice=select(choices,suggestion?.id||"","Choose a garment");
+ const resolve=(action,id)=>api("/api/live-camera/tracking/reviews/"+review.event_id,{action,garment_id:id});
+ const confirmChange=button("",()=>{
+   const g=garment(choice.value);
+   return resolve(g.availability==="available"?"remove":"return",g.id)
+ },"primary");
+ function updateChoice(){
+   const g=garment(choice.value);
+   confirmChange.disabled=!g;
+   confirmChange.textContent=!g?"Confirm change":g.availability==="available"?"Confirm removal":"Confirm return";
+   reference.hidden=!g?.ref;
+   if(g?.ref){reference.src="/"+g.ref;reference.alt="Front photo of "+name(g)}
+ }
+ choice.onchange=updateChoice;updateChoice();
+ const title=review.action==="remove"?"Possible removal":review.action==="return"?"Possible return":"Unclear change";
+ controls.append(reference,label("Garment",choice),confirmChange,button("Dismiss",()=>resolve("dismiss",null)));
+ card.append(E("h3",title+" · "+new Date(review.captured_at).toLocaleString()),E("p",review.reason,"muted"),controls);
+ return card
+}
+function catalog(){
+ if(state.tracking_reviews?.length){
+   panel.append(E("h2","Pending changes"));
+   for(const review of state.tracking_reviews)panel.append(trackingReview(review))
+ }
+ panel.append(E("h2","Wardrobe catalog"));const grid=E("div","","grid");
  garments().forEach(g=>{
   const a=photo(g);
   if(g.scene_hint)a.append(E("p","Last scan: "+g.scene_hint,"muted"));
@@ -45,7 +77,7 @@ function catalog(){panel.append(E("h2","Wardrobe catalog"));const grid=E("div","
 // The server samples the existing MJPEG stream; the browser never sends preview frames.
 function cameraPanel(){
  const section=E("article","","camera-panel");
- section.append(E("h2","Live wardrobe camera"),E("p","Connect the camera, keep the view steady, then start removal tracking.","muted"));
+ section.append(E("h2","Live wardrobe camera"),E("p","Connect the camera, keep the view steady, then start tracking.","muted"));
  const address=input("text",cameraAddress);address.placeholder="192.168.x.x";address.autocomplete="off";address.setAttribute("aria-label","Camera IPv4 address");
  const controls=E("div","","row"),actions=E("div","","row"),status=E("p","Checking camera…","muted"),viewport=E("div","","camera-viewport");
  status.setAttribute("role","status");status.setAttribute("aria-live","polite");
@@ -53,7 +85,18 @@ function cameraPanel(){
  image.alt="Live wardrobe camera feed";image.hidden=true;viewport.append(placeholder,image);
  const tracking=E("p","Tracking stopped","muted"),eventResult=E("div","","tracking-result"),frames=E("div","","preview tracking-frames");
  tracking.setAttribute("role","status");
- const metrics=E("p","","muted");
+ const metrics=E("p","","muted"),pending=E("p","","warn");
+ pending.setAttribute("role","status");
+ // Model selection lasts only in this browser page. Other cloud features use the server default.
+ const model=E("select"),models=[...new Set([health.model,"gpt-6.2-sol","gpt-6.3-astra"].filter(Boolean))];
+ for(const id of models)model.append(new Option(id,id));
+ model.value=models.includes(cameraModel)?cameraModel:models[0];
+ model.onchange=()=>{cameraModel=model.value};
+ function showPending(){
+   pending.hidden=!state.tracking_reviews?.length;
+   pending.textContent=pending.hidden?"":"Check pending changes in Wardrobe. Opening Wardrobe stops tracking."
+ }
+ showPending();
  let mounted=true,busy=false,previewing=false,info=null,trackInfo=null,polling=false,eventId=null,lastResult=null;
  function localButton(text,fn,cls=""){const b=E("button",text,cls);b.type="button";b.onclick=async()=>{
    if(busy||!mounted)return;busy=true;syncButtons();msg("");
@@ -72,9 +115,10 @@ function cameraPanel(){
  const start=localButton("Start preview",async()=>startImage());
  const stop=localButton("Stop preview",async()=>{stopImage();info=await api("/api/live-camera/stop",{})});
  const disconnect=localButton("Disconnect",async()=>{stopImage();info=await api("/api/live-camera/disconnect",{});cameraAddress="";address.value=""});
- const arm=localButton("Start removal tracking",async()=>{
-   if(!window.confirm("Enable automatic removal tracking? Settled event photos and available garment references will be sent to "+health.model+". Confident matches will mark garments unavailable."))return;
-   trackInfo=await api("/api/live-camera/tracking/start",{});eventId=null;lastResult=null;frames.replaceChildren();eventResult.replaceChildren()
+ const arm=localButton("Start tracking",async()=>{
+   const selected=model.value;
+   if(!window.confirm("Start tracking with "+selected+"? Each settled change sends the baseline, the changed view, an optional movement photo and known garment references. Confident removals mark items unavailable. Confident returns mark them available. Uncertain matches wait for your confirmation."))return;
+   trackInfo=await api("/api/live-camera/tracking/start",{model:selected});eventId=null;lastResult=null;frames.replaceChildren();eventResult.replaceChildren()
  },"primary");
  const disarm=localButton("Stop tracking",async()=>{trackInfo=await api("/api/live-camera/tracking/stop",{})});
  function syncButtons(){
@@ -82,6 +126,9 @@ function cameraPanel(){
    connect.disabled=busy||previewing||streaming||processing;start.disabled=busy||!connected||previewing||streaming||processing;
    stop.disabled=busy||(!previewing&&!streaming);disconnect.disabled=busy||!connected;
    arm.disabled=busy||health.mode!=="cloud"||!info?.frame_ready||armed||processing;
+   model.disabled=busy||armed||processing;
+   if((armed||processing)&&trackInfo.model)model.value=trackInfo.model;
+   showMode(armed||processing?trackInfo.model:health.model);
    disarm.disabled=busy||(!armed&&!processing);address.disabled=busy||previewing||streaming;
  }
  async function poll(){
@@ -99,35 +146,45 @@ function cameraPanel(){
 
      if(track.event_id&&track.event_id!==eventId){
        eventId=track.event_id;lastResult=null;eventResult.replaceChildren();frames.replaceChildren();
-       ["Before","During","After"].slice(0,track.frame_count).forEach((title,i)=>{
+       // The last image is always the settled view, including fast two-frame events.
+       const titles=track.frame_count===3?["Baseline","Movement","Settled change"]:["Baseline","Settled change"];
+       titles.forEach((title,i)=>{
          const card=E("article"),im=E("img");im.alt=title+" event frame";
          im.src="/api/live-camera/tracking/frame/"+eventId+"/"+i;card.append(E("h3",title),im);frames.append(card)
        })
      }
      if(track.result&&lastResult!==eventId){
+       const result=track.result,changed=["removed","returned"].includes(result.status);
+       // An earlier queued event may have finished between polls. Refresh even
+       // when this comparison had no match so pending reviews remain visible.
+       const nextState=await api("/api/state");if(!mounted)return;setState(nextState);showPending();
        lastResult=eventId;
-       eventResult.replaceChildren(E("p",track.result.reason,track.result.status==="removed"?"ok":"muted"));
-       if(track.result.garment_id){
-         const nextState=await api("/api/state");if(!mounted)return;setState(nextState);
-         const g=garment(track.result.garment_id);
-         if(g){const card=photo(g,true);eventResult.append(card)}
-       }
+       eventResult.replaceChildren(E("p",result.reason,changed?"ok":"muted"));
+       const g=garment(result.garment_id);
+       if(changed&&g)eventResult.append(photo(g,true))
      }
      syncButtons()
    }catch(err){if(mounted){status.textContent="Camera status unavailable: "+err.message;status.className="warn"}}
    finally{polling=false}
  }
  controls.append(label("Camera IPv4",address),connect);actions.append(start,stop,disconnect);
- const trackingControls=E("div","","row");trackingControls.append(arm,disarm);
- section.append(controls,status,viewport,actions,E("h2","Automatic removal tracking"),
-   E("p",health.mode==="cloud"?"Model: "+health.model+" · Up to "+health.track_limit+" analysis events per hour. Only settled changes with a distinct movement frame are analyzed.":"Preview works offline. Enable cloud mode to identify removals.","muted"),
-   trackingControls,tracking,metrics,frames,eventResult);
+ const trackingControls=E("div","","row");
+ if(health.mode==="cloud")trackingControls.append(label("Tracking model",model));
+ trackingControls.append(arm,disarm);
+ section.append(controls,status,viewport,actions,E("h2","Automatic wardrobe tracking"),
+   E("p",health.mode==="cloud"?"Compare the baseline with each settled change. Up to "+health.track_limit+" checks per hour. Stop tracking to switch models.":"Preview works offline. Enable cloud mode to identify removals and returns.","muted"),
+   trackingControls,tracking,metrics,frames,eventResult,pending);
  panel.append(section);syncButtons();poll();
  const timer=setInterval(poll,1000);
- return ()=>{mounted=false;clearInterval(timer);stopImage();api("/api/live-camera/tracking/stop",{}).catch(()=>{})};
+ return ()=>{mounted=false;clearInterval(timer);stopImage();showMode();api("/api/live-camera/tracking/stop",{}).catch(()=>{})};
 }
 function scan(){cameraCleanup=cameraPanel()}
-function setState(next){state=next}
+// Keep the review count visible without interrupting the live preview.
+function setState(next){
+ state=next;
+ const count=state.tracking_reviews?.length||0;
+ wardrobeTab.textContent=count?"Wardrobe ("+count+")":"Wardrobe"
+}
 // Fetch current inventory on entry; late responses cannot replace a newer view.
 async function openTab(target){
  tab=target;
@@ -260,10 +317,13 @@ function render(view){
  if(tab==="add")return;
  const draw=view||({catalog,scan,outfit})[tab];draw();
 }
+// Identify the active tracking model during scans and the default elsewhere.
+function showMode(model=health.model){
+ $("#mode").textContent=health.mode==="cloud"?"Cloud · "+model:"Local mode"
+}
 async function loadState(){
  const [next,mode]=await Promise.all([api("/api/state"),api("/health")]);
- health=mode;setState(next);
- $("#mode").textContent=health.mode==="cloud"?"Cloud · "+health.model:"Local mode";
+ health=mode;setState(next);showMode()
 }
 async function refresh(){await loadState();render()}
 $("#add").onclick=()=>{if(state&&tab!=="add"){msg("");enroll()}};
@@ -279,7 +339,8 @@ setInterval(async()=>{
  try{
    const updated=await api("/api/state");
    if(tab!=="catalog"||state!==previous)return;
-   const availability=s=>JSON.stringify(s.garments.map(g=>[g.id,g.availability,g.updated_at]));
+   // A new review can arrive without any change to garment availability.
+   const availability=s=>JSON.stringify([s.garments.map(g=>[g.id,g.availability,g.updated_at]),s.tracking_reviews]);
    if(availability(updated)!==availability(previous)){setState(updated);render()}
  }catch{} // retain last good state during interruptions
 },3000);

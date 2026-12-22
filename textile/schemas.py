@@ -54,12 +54,24 @@ class SceneScan(Strict):
     same_view: bool
     proposals: list[SceneProposal]
 
-class RemovalDecision(Strict):
+class TrackingDecision(Strict):
+    """The model describes visual evidence. Only the service can change inventory."""
+    model_config = ConfigDict(strict=True,extra="forbid",revalidate_instances="always")
     same_view: bool
-    observed_removal: bool
+    action: Literal["remove","return","review","unchanged"]
+    evidence: Literal["leaving_in_motion","carried_out_in_final","stored_in_final","ambiguous","none"]
     garment_id: str | None
     confidence: float = Field(ge=0,le=1)
-    reason: str
+    reason: str = Field(max_length=300)
+
+class TrackingStart(Strict):
+    """Optional session override for the live comparison only."""
+    model: str | None = None
+
+class TrackingResolution(Strict):
+    """Confirm or dismiss a pending live observation from the local console."""
+    action: Literal["remove","return","dismiss"]
+    garment_id: UUID | None = None
 
 class Area(Strict):
     name: str = Field(min_length=1,max_length=60)
