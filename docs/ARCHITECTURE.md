@@ -1,6 +1,8 @@
 # System architecture
 
-Primary design follows the wardrobe tracker / outfit customizer specification: cloud visual reasoning for version one, single fixed rail camera plus phone setup/shelf scans, a shared catalog and human review. Local demo mode uses the same policy and persistence without calling any external service. No separate object detector or vector DB until evidence justifies them.
+The current app supports one live camera viewer, phone setup and shelf scans, a shared catalog, cloud visual reasoning and human review. Local demo mode uses the same policy and persistence without calling any external service. No separate object detector or vector DB is needed for the initial trial.
+
+The [camera capture plan](CAMERA_CAPTURE_PLAN.md) describes the proposed extension to one fixed camera per visible area. Each camera would check its own view every five seconds and send a short sequence only after a lasting change. The diagram below shows the current integration.
 
 ```mermaid
 flowchart TD

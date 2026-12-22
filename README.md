@@ -42,6 +42,10 @@ The API uses GPT-6.3 Astra via structured Responses API output, then validates r
 
 ## ESP32 live camera
 
+See the [camera capture plan](docs/CAMERA_CAPTURE_PLAN.md) for the proposed five-second checks, one camera per area and the photo count per change. The current live preview requires an explicit snapshot.
+
+**Check the board first.** The following setup and the reference sketch target a XIAO ESP32-S3 Sense. For a classic ESP32-CAM on a USB serial carrier, see the [board notes](firmware/README.md#classic-esp32-cam) before choosing firmware.
+
 1. Flash Seeed's official [CameraWebServer / Video Streaming example](https://wiki.seeedstudio.com/xiao_esp32s3_camera_usage/#project-ii-video-streaming), with the XIAO ESP32-S3 Sense camera pin map and PSRAM enabled. Configure Wi-Fi privately in your local (untracked) Arduino sketch, not this repository.
 2. Once connected, read the camera's IPv4 address in Serial Monitor. Check its camera web page, then stop/close the other viewer before connecting Textile Factory.
 3. Start this application normally on loopback (`python -m textile`). The Python host and device need to be on the same trusted LAN. The backend initiates the camera connection, so you do not need to expose FastAPI on the LAN or change the default bind address.

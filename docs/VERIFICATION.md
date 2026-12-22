@@ -17,3 +17,18 @@ Run the local application, use the synthetic demo, then test real photos with a 
 - Node.js simulated DOM smoke test passed for startup, connect, preview, capture without interrupting preview, stop, restart, and navigation cleanup. Browser-level visual testing remains outstanding.
 - Real Uvicorn HTTP smoke test with an injected simulated ESP32 transport passed: stream proxy, fresh frame status, snapshot while streaming, idempotent retry, stop and disconnect. The simulated camera received only the connection probe and one stream request.
 - No physical camera, actual private wardrobe images, real IP configuration or live cloud account was used. Hardware verification is pending. Continuous motion-triggered capture remains disabled.
+
+## Classic ESP32-CAM bench check
+
+This check covers a classic ESP32-CAM on a CH340 serial carrier. It does not validate the XIAO reference firmware.
+
+- The bootloader identified an original ESP32. Windows rejected a request to change the serial settings. The existing 115200 8N1 configuration worked.
+- The installed firmware listed stored JPEGs but did not advertise a camera address or send a live JPEG during the serial observation. No stored photos were opened.
+- A temporary RAM diagnostic used the AI Thinker camera pin assignments. The sensor returned the OV2640 identifiers `0x26` and `0x42`. The first DMA attempt returned no samples. Direct GPIO sampling at a slower sensor data clock returned two fresh JPEGs. Both decoded at 160 × 120 pixels in memory, one at 1,501 bytes and the other at 1,487 bytes. The test did not save or upload the frames. The board restarted into its original firmware.
+- This verifies the camera sensor and a low-resolution capture path. Wi-Fi delivery, the live viewer, sustained timing, image quality for garment recognition and real Astra inference remain unverified.
+
+### Image counts and area isolation
+
+An additional local check used synthetic JPEGs, a temporary database and a mocked Astra transport. A setup photo created one reference garment. A rail event supplied three new images. The mock received five images because the adapter included a prior view and a catalog reference. The first shelf event supplied two images and the mock received three. The next rail request used the last rail image as its prior, even though the shelf was scanned more recently. Retrying a processed batch with the same ID, timestamp and bytes did not repeat inference.
+
+The 28 existing Python tests, Python byte-compilation, JavaScript syntax check and simulated frontend camera test passed. These tests exercise existing behavior. The [automatic capture plan](CAMERA_CAPTURE_PLAN.md) still needs implementation and field testing.

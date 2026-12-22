@@ -1,4 +1,12 @@
-# XIAO ESP32-S3 Sense camera integration
+# Wardrobe camera integration
+
+## Classic ESP32-CAM
+
+A board marked ESP32-CAM on a CH340 USB serial carrier can use a different pin map from the XIAO ESP32-S3 Sense. A working COM port confirms serial access only. Check the processor, camera module and [Espressif camera pin definitions](https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/Camera/CameraWebServer/camera_pins.h) before selecting a board profile. Do not flash the XIAO sketch onto a classic ESP32-CAM.
+
+The live viewer needs a compatible CameraWebServer running on the board. Verify a fresh JPEG and the stream independently. A list of stored photos does not confirm live capture. Preserve existing firmware and photos before replacing any installed program.
+
+The [capture plan](../docs/CAMERA_CAPTURE_PLAN.md) describes a separate proposed mode that checks each area locally and uploads only selected scenes. The two examples below describe the existing XIAO integration.
 
 ## Option A — Live preview (recommended)
 
