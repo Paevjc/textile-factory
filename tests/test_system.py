@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 import httpx
 from textile.api import create_app
 from textile.demo import drawing, proposal
-from textile.models import Astra
+from textile.models import Astra, MODEL
 
 def at(delta=0): return (datetime.now(timezone.utc)+timedelta(seconds=delta)).isoformat()
 def uid(): return str(uuid4())
@@ -158,7 +158,7 @@ class System(unittest.TestCase):
     def test_cloud_adapter_contract_mock(self):
         def handler(request):
             data=json.loads(request.content)
-            self.assertEqual(data["model"],"gpt-6.3-astra")
+            self.assertEqual(data["model"],MODEL)
             self.assertFalse(data["store"])
             self.assertTrue(data["text"]["format"]["strict"])
             self.assertTrue(any(x["type"]=="input_image" for x in data["input"][0]["content"]))

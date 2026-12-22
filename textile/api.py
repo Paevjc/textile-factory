@@ -14,9 +14,10 @@ from .service import Wardrobe, MAX_BYTES, jpeg
 from .flats import illustration
 from .schemas import Category
 from .models import Astra, MODEL
-from .demo import scenario
+from .demo import scenario, load_approved_shirts
+from .tracking import LiveTracker
 from .camera import CameraManager, CameraConnection, CameraSnapshot, CameraError
-from .motion import motion_router, LOCAL
+from .motion import motion_router, LOCAL, can_manage
 
 def create_app(root=None, model=None, threshold=None, camera_transport=None):
     if model is None and os.environ.get("TEXTILE_MODE","offline")=="cloud":
@@ -26,7 +27,7 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     w=Wardrobe(root or os.environ.get("TEXTILE_DATA_DIR","data"),model,threshold)
     # Single-worker prototype: interrupted requests are retryable after restart.
     with w.store.tx() as c: c.execute("UPDATE captures SET status='failed' WHERE status='processing'")
-    app=FastAPI(title="Textile Factory",version="0.3.0")
+    app=FastAPI(title="Textile Factory",version="0.4.0")
     camera_lan=os.getenv("TEXTILE_CAMERA_LAN")=="1"
     app.include_router(motion_router(w,camera_lan))
     if camera_lan:
@@ -39,6 +40,8 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
                 return JSONResponse({"detail":"local access only"},status_code=403)
             return await call_next(request)
     live=CameraManager(camera_transport)
+    tracker=LiveTracker(live,w)
+    app.state.live_tracker=tracker
     app.state.live_camera=live
     app.state.wardrobe=w
     static=Path(__file__).resolve().parents[1]/"static"
@@ -55,11 +58,20 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     @app.get("/")
     def index(): return FileResponse(static/"index.html")
     @app.get("/health")
-    def health(): return {"status":"ok","mode":"cloud" if w.model else "offline","model":MODEL if w.model else None,"auto_confidence":w.threshold}
+    def health(): return {"status":"ok","mode":"cloud" if w.model else "offline","model":getattr(w.model,"model",MODEL) if w.model else None,"auto_confidence":w.threshold,"track_confidence":w.track_threshold,"track_limit":w.track_limit}
     @app.get("/api/state")
     def state(): return w.state()
     @app.post("/api/areas")
     def create_area(a:Area): return {"id":w.add_area(a)}
+    @app.post("/api/garments/import-references")
+    def import_references(request:Request):
+        if not can_manage(request): raise HTTPException(403,"Import references from the local console")
+        return load_approved_shirts(w)
+    @app.post("/api/garments/{g}/availability")
+    def availability(g:UUID, request:Request, available:bool=Form(...)):
+        if not can_manage(request): raise HTTPException(403,"Change availability from the local console")
+        w.set_availability(str(g),available)
+        return {"ok":True}
     @app.post("/api/garments/preview")
     def preview(photo:UploadFile, tolerance:int=Form(38,ge=0,le=180)):
         art,swatch=illustration(jpeg(photo.file.read(MAX_BYTES+1)),tolerance)
@@ -99,6 +111,20 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     async def live_status():
         return JSONResponse(live.status(),headers={"Cache-Control":"no-store","Cross-Origin-Resource-Policy":"same-origin"})
 
+    @app.get("/api/live-camera/tracking")
+    async def tracking_status(): return JSONResponse(tracker.status(),headers={"Cache-Control":"no-store"})
+    @app.post("/api/live-camera/tracking/start")
+    async def tracking_start(request:Request):
+        # Local console only; do not let a cross-site request arm paid monitoring.
+        if not can_manage(request): raise HTTPException(403,"Start tracking from the local console")
+        return tracker.start()
+    @app.post("/api/live-camera/tracking/stop")
+    async def tracking_stop(): return tracker.stop()
+    @app.get("/api/live-camera/tracking/frame/{event_id}/{index}")
+    async def tracking_frame(event_id:UUID,index:int):
+        if str(event_id)!=tracker.event_id or not 0<=index<len(tracker.frames): raise HTTPException(404,"Frame expired")
+        return Response(tracker.frames[index],media_type="image/jpeg",headers={"Cache-Control":"no-store","Cross-Origin-Resource-Policy":"same-origin"})
+
     @app.get("/api/live-camera/test-frame")
     async def test_frame():
         return Response(live.preview_frame().image,media_type="image/jpeg",headers={"Cache-Control":"no-store"})
@@ -114,6 +140,8 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
 
     @app.post("/api/live-camera/connect")
     async def live_connect(config:CameraConnection):
+        if tracker.processing: raise CameraError("Wait for current tracking event.",409)
+        tracker.stop()
         def check_area():
             with w.store.tx() as c:
                 area=c.execute("SELECT visible FROM areas WHERE id=?",(config.area_id,)).fetchone()
@@ -123,10 +151,14 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         return await live.connect(config.ip,config.area_id)
 
     @app.post("/api/live-camera/stop")
-    async def live_stop(): return live.stop()
+    async def live_stop():
+        tracker.stop()
+        return live.stop()
 
     @app.post("/api/live-camera/disconnect")
-    async def live_disconnect(): return live.disconnect()
+    async def live_disconnect():
+        tracker.stop()
+        return live.disconnect()
 
     @app.get("/api/live-camera/stream")
     async def live_stream():

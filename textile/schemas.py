@@ -54,6 +54,13 @@ class SceneScan(Strict):
     same_view: bool
     proposals: list[SceneProposal]
 
+class RemovalDecision(Strict):
+    same_view: bool
+    observed_removal: bool
+    garment_id: str | None
+    confidence: float = Field(ge=0,le=1)
+    reason: str
+
 class Area(Strict):
     name: str = Field(min_length=1,max_length=60)
     kind: Literal["rail","shelf","drawer","other"]

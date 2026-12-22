@@ -14,6 +14,24 @@ TEST_SHIRTS = (
     ("white-printed-sleeves.png", "White with printed sleeves"),
 )
 
+APPROVED_SHIRTS = (
+    ("charcoal-eyelet-collar.jpg","Charcoal eyelet collar"),
+    ("charcoal-plaid.jpg","Charcoal and cream plaid"),
+    ("olive-short-sleeve.jpg","Olive short-sleeve"),
+    ("plain-white.jpg","Plain white"),
+    ("white-floral-sleeves.jpg","White floral sleeves"),
+)
+
+def load_approved_shirts(w):
+    """Explicit, empty-catalog import; no provider call, no replacement of existing items."""
+    with w.lock:
+        if w.state()["garments"]: raise ValueError("Reference import requires an empty wardrobe to avoid duplicates.")
+        folder=Path(__file__).resolve().parents[1]/"docs"/"wardrobe-references"
+        fixtures=[((folder/file).read_bytes(),label) for file,label in APPROVED_SHIRTS]
+        for raw,label in fixtures:
+            w.enroll(raw,"shirt",label,"auto",0)
+    return w.state()
+
 def drawing(category,color,logo=False):
     im=Image.new("RGB",(360,360),"#ded9d0"); d=ImageDraw.Draw(im)
     if category in {"trousers","jeans","shorts"}:

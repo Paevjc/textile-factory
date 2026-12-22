@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from datetime import datetime, timezone, date, timedelta
 from uuid import uuid4
 from PIL import Image, ImageOps
-from .schemas import Proposal, now, timestamp
+from .schemas import Proposal, RemovalDecision, now, timestamp
 from .store import Store, records, decoded
 from .flats import illustration, signature, nearest, changed_view
 
@@ -46,6 +46,10 @@ class Wardrobe:
         self.model=model
         self.threshold=threshold
         self.lock=threading.RLock()
+        self.track_threshold=float(os.getenv("TEXTILE_TRACK_CONFIDENCE","0.90"))
+        self.track_limit=int(os.getenv("TEXTILE_TRACK_MAX_EVENTS_PER_HOUR","12"))
+        if not 0<self.track_threshold<=1 or not 1<=self.track_limit<=120:
+            raise ValueError("invalid live tracking confidence or hourly event limit")
         if threshold is not None and not 0<threshold<=1: raise ValueError("threshold must be in (0,1]")
 
     def state(self):
@@ -133,6 +137,64 @@ class Wardrobe:
             p.candidates=nearest(c,image,area,at)
         if p.candidates: p.reason+=" Possible colour matches, closest first."
         return views,[p]
+
+    def track_removal(self, capture_id, area_id, captured_at, raw_frames):
+        """Live tracking is a removal-only path. Persist event/decision, not the preview photos."""
+        from .tracking import valid_sequence
+        at=timestamp(captured_at)
+        photos=[jpeg(raw) for raw in raw_frames]
+        digest=hashlib.sha256(dump([area_id,at]+[hashlib.sha256(p).hexdigest() for p in photos]).encode()).hexdigest()
+        def outcome(status, reason, garment_id=None):
+            return {"status":status,"reason":reason,"garment_id":garment_id}
+        if not valid_sequence(photos):
+            return outcome("unchanged","No comparable before/during/after evidence. Inventory unchanged.")
+        if not self.model:
+            return outcome("unconfigured","Cloud tracking is not configured.")
+        with self.lock:
+            with self.store.tx() as c:
+                prior=c.execute("SELECT digest,result FROM live_removals WHERE id=?",(capture_id,)).fetchone()
+                if prior:
+                    if prior["digest"]!=digest: raise ValueError("capture ID reused for a different sequence")
+                    return json.loads(prior["result"])
+                if not c.execute("SELECT 1 FROM areas WHERE id=? AND visible=1",(area_id,)).fetchone():
+                    raise ValueError("invalid camera area")
+                garments=records(c.execute("""SELECT * FROM active_garments
+                    WHERE availability='available' AND ref IS NOT NULL AND updated_at<=?
+                    AND (?='auto' OR area_id IN (?, 'auto')) ORDER BY id""",(at,area_id,area_id)))
+                if not garments: return outcome("unchanged","No available reference garments to match.")
+                if len(garments)>20:
+                    return outcome("limit","Live tracker supports up to 20 available references; no request was sent.")
+                since=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+                if c.execute("SELECT count(*) FROM live_removals WHERE attempted_at>=?",(since,)).fetchone()[0]>=self.track_limit:
+                    return outcome("limit","Hourly cloud event limit reached. Tracking stopped.")
+                # Reserve an attempt before sending; repeated UUIDs and restarts cannot repeat paid work.
+                c.execute("INSERT INTO live_removals VALUES(?,?,?,?,?)",
+                          (capture_id,at,digest,now(),dump(outcome("failed","Analysis interrupted. Start a new event."))))
+            try:
+                decision=RemovalDecision.model_validate(self.model.detect_removal(photos,garments,self.store.root))
+                known={g["id"]:g for g in garments}
+                gid=decision.garment_id
+                result=outcome("unchanged","No uniquely supported removal. Inventory unchanged.")
+                with self.store.tx() as c:
+                    if decision.same_view and decision.observed_removal and gid in known and decision.confidence>=self.track_threshold:
+                        current=c.execute("SELECT * FROM active_garments WHERE id=?",(gid,)).fetchone()
+                        if current and current["availability"]=="available" and current["updated_at"]<=at:
+                            self._transition(c,gid,"remove",None,at,"Live tracking: "+decision.reason[:240],capture_id)
+                            result=outcome("removed",known[gid]["color"]+" "+known[gid]["category"]+" marked unavailable.",gid)
+                    c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),capture_id))
+                return result
+            except Exception:
+                result=outcome("failed","Cloud analysis failed. Tracking stopped; inventory unchanged.")
+                with self.store.tx() as c:
+                    c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),capture_id))
+                return result
+
+    def set_availability(self,g,available):
+        with self.lock,self.store.tx() as c:
+            row=c.execute("SELECT * FROM active_garments WHERE id=?",(g,)).fetchone()
+            if not row: raise ValueError("unknown garment")
+            self._transition(c,g,"present" if available else "remove",
+                             (row["last_area_id"] or "auto") if available else None,now(),"Manual wardrobe correction")
 
     def removal_test(self, raw_frames):
         photos=[jpeg(raw) for raw in raw_frames]
@@ -320,6 +382,9 @@ class Wardrobe:
                     clear=clear and len(paths)==3 and p.frame==1 and paths[1] not in (paths[0],paths[2])
                 else:
                     clear=clear and p.frame==len(paths)-1
+            # Legacy single snapshots are not automatic removal evidence.
+            if source=="camera" and p.action=="remove" and not fixture:
+                clear=False
             if p.garment_id and at<known[p.garment_id]["updated_at"]: clear=False
             dest=p.destination_area_id or area
             if dest!=area and c.execute("SELECT 1 FROM captures WHERE area_id=? AND captured_at>? AND status='processed'",(dest,at)).fetchone(): clear=False

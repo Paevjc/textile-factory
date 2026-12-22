@@ -1,5 +1,11 @@
 # System architecture
 
+## Current product (v0.4)
+
+The [current handoff](CONTEXT.md) supersedes the earlier multi-screen prototype below. CameraWebServer MJPEG → in-memory 4 Hz motion sampler → settled Before/During/After → bounded GPT-6.1 Terra (configurable) request with available front references → strict single-ID removal policy → SQLite availability → Wardrobe/Outfit Builder. Scan explicitly arms tracking; no cloud stream, no trial scoring or automatic wear history. The earlier architecture remains below for retained legacy APIs and firmware.
+
+## Legacy architecture (v0.3)
+
 The current app supports one live camera viewer, phone setup and shelf scans, a shared catalog, cloud visual reasoning and human review. Local demo mode uses the same policy and persistence without calling any external service. No separate object detector or vector DB is needed for the initial trial.
 
 The [capture plan](CAMERA_CAPTURE_PLAN.md) explains how to add one fixed ESP32-CAM per visible area. Each camera checks its own view every five seconds and sends a short sequence only after a lasting change.

@@ -122,3 +122,8 @@ summary{cursor:pointer;color:#515375;padding:10px}
  .actions input{order:-1;width:100%}
  .headline{font-size:32px}
 }
+
+.tracking-frames{grid-template-columns:repeat(3,minmax(0,1fr));max-width:800px}
+.tracking-frames article img{aspect-ratio:4/3}
+.tracking-result article{max-width:220px}
+@media(max-width:560px){.tracking-frames{grid-template-columns:1fr}}

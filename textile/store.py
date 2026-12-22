@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS examples(garment_id TEXT REFERENCES garments(id),ref 
  created_at TEXT,kind TEXT,PRIMARY KEY(garment_id,ref));
 CREATE TABLE IF NOT EXISTS captures(id TEXT PRIMARY KEY,area_id TEXT NOT NULL REFERENCES areas(id),source TEXT NOT NULL,
  captured_at TEXT NOT NULL,digest TEXT NOT NULL,frames TEXT NOT NULL,status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS live_removals(id TEXT PRIMARY KEY, captured_at TEXT NOT NULL,
+ digest TEXT NOT NULL, attempted_at TEXT NOT NULL, result TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS live_removals_attempted ON live_removals(attempted_at);
 CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,capture_id TEXT,garment_id TEXT,action TEXT NOT NULL,occurred_at TEXT NOT NULL,reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY,capture_id TEXT NOT NULL REFERENCES captures(id),proposal TEXT NOT NULL,
  ref TEXT,status TEXT NOT NULL DEFAULT 'pending');

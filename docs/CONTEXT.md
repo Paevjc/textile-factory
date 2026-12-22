@@ -1,43 +1,45 @@
-# Textile Factory: project status and test handoff
+# Textile Factory — status and handoff (2026-12-22)
 
-## Current state
+## Product and current implementation
 
-The local app opens to the Concept C outfit builder. A garment can be enrolled from one front-facing photo with no storage setup. The site keeps a photographic reference for matching and a separate illustrated cutout for display. Confirmed alternate views can improve matching in the normal review workflow. **Wardrobe → Delete** hides an item from matching and new outfits while retaining historical records.
+The three product tabs are **Outfit Builder**, **Wardrobe**, and **Scan**.
+- Builder cycles/shuffles available garments, saves/loads looks, and optionally requests a recommendation; reasons are displayed in the builder.
+- Wardrobe retains all enrolled garments. "Available" means in storage; internal `out` and `uncertain` display as "Unavailable". A confirmed live removal sets exactly one known garment to `out`. Manually mark it available when returned or correct a bad prediction. No automatic return or wear inference.
+- Scan connects to the existing AI Thinker ESP32-CAM/OV2640 CameraWebServer feed. Start preview, then explicitly **Start removal tracking**. The server samples the same fresh MJPEG frames; no second camera connection, firmware replacement, manual capture buttons, scoring, or actual outcome selector.
+- The former Review, Today, Planner, History, blind-test and paired-camera screens are removed. Their legacy APIs/database records are retained for migration/backward compatibility, not used by the three-tab UI.
 
-There are two independent camera workflows:
+The five approved cropped photographic references under [wardrobe-references/](wardrobe-references/) are the base shirts. On an empty Wardrobe, click **Load reference shirts** to register the five without using the cloud. Existing catalogs are left intact (import refuses nonempty catalogs to avoid duplicates). Synthetic shirts remain available as an offline option. No new private images or credentials are tracked.
 
-- **Scan → Live wardrobe camera → Removal test** uses the AI Thinker CameraWebServer feed. It is a manual blind trial, with no inventory or learning updates.
-- **Scan → Automatic cameras** pairs boards running the separate motion firmware. Paired boards submit ordered frames for normal inventory review. This is a different firmware and a different test path; a successful CameraWebServer trial does not verify automatic uploads.
+## Live removal workflow
 
-### Analysis modes
+1. On the computer hosting the Python app, use the existing trusted LAN and local browser. CameraWebServer exposes `/capture` and `:81/stream`; the backend stays on loopback.
+2. Connect and preview. Point the camera at the wardrobe with fixed framing. Start removal tracking and accept the cloud/inventory consent. Wait for a steady baseline.
+3. Local grayscale comparisons sample fresh frames at up to 4 Hz. Normalize global brightness shifts; require a persistent change and distinct middle frame. Wait for two seconds of stability. Suppress transient, textureless, broad/prolonged changes and missing middle views. Display one Before/During/After triplet.
+4. One cloud request receives the three frames plus front photographs of available known garments (maximum 20; no pending reviews/history/alternate views). Images are resized to at most 640 px on the longest side. Structured output must identify a single known ID, comparable framing, observed positive removal and confidence >= the configured cutoff. Unknown/ambiguous/no-removal results leave inventory unchanged. No automatic escalation/retry.
+5. Persist a request reservation and final decision, plus the garment transition in SQLite. The UUID/digest prevents duplicate inference; counters survive restart. Preview and latest triplet stay in RAM only, not on disk. The UI shows the result and updates Wardrobe; the previous state can be corrected manually there.
+6. Stop tracking/preview or leave Scan to disarm. An inference already sent may finish and update inventory; the tracker re-baselines after analysis. It cannot capture another event while inference is busy.
 
-- [Offline removal test](http://127.0.0.1:8000/#removal-test): compares the before and after frames and ranks up to three candidates by colour in the changed region of the earlier image. The optional during frame does not affect this baseline.
-- [Cloud removal test](http://127.0.0.1:8001/#removal-test): the local bench instance is configured for `gpt-6.3-astra`. To reproduce it, use the [cloud runtime setup](../README.md#cloud-vision-primary-architecture) with `TEXTILE_PORT=8001` and `TEXTILE_CAMERA_LAN=0`. Automatic inventory decisions remain disabled. The manual test sends the chosen frames in order, plus active garment references, only when **Predict removed garment** is clicked. The live preview stays local. Test results do not update inventory or add training examples.
+## Runtime configuration and cost
 
-Keep the two modes separate when recording results. The offline shortlist is a baseline, especially weak when items have similar colours or the camera moves. An empty hanger or disappearance alone does not establish removal.
+Keep the current authorized API key in the server process environment; never commit or paste it. Use the same data directory as your existing catalog; test first with a separate ignored data directory if desired.
 
-## Run the blind trial
+```powershell
+$env:TEXTILE_MODE = "cloud"
+$env:TEXTILE_MODEL = "gpt-6.1-terra"
+$env:TEXTILE_TRACK_CONFIDENCE = "0.90"
+$env:TEXTILE_TRACK_MAX_EVENTS_PER_HOUR = "12"
+$env:TEXTILE_CAMERA_LAN = "0"
+$env:TEXTILE_PORT = "8001"
+python -m textile
+```
 
-For a shareable demo, the [five fictional front images](../static/fixtures/shirts/) are in Git. Start the offline app with a separate, empty `TEXTILE_DATA_DIR` and select **Scan → Synthetic demonstration → Load test shirts** to enroll them. The white pair tests whether a model can distinguish a sleeve print from a plain shirt. You can also download the PNGs and enroll each with **Add clothes**. The images are illustrations, not physical side-view evidence.
+Default model is GPT-6.1 Terra (visual matching, structured output); `TEXTILE_MODEL=gpt-6-luna` is an even cheaper candidate to evaluate, or `gpt-6.3-astra` for comparison. Model ID comes from runtime configuration and /health reports it. Per the [official pricing](https://developers.openai.com/api/docs/pricing), Terra standard short-context input/output rates are $1/$5 per million tokens vs $8/$40 for the repository's prior Astra model; Luna is $0.10/$0.50. These are rate comparisons, not measured cost/accuracy. Model account access is not verified here. Legacy auto-confidence is independent: leave `TEXTILE_AUTO_CONFIDENCE` unset. Live tracking applies its own opt-in confidence gate. Confidence is not calibrated probability.
 
-The [five approved photographic crops](wardrobe-references/) are also available for manual enrollment with **Add clothes**. They are cropped front views with camera metadata removed. The synthetic loader does not enroll these photographs.
+The tracker caps cloud attempts per rolling hour per local data directory, including failed attempts; at the cap it disarms. It also stops on provider failure or an oversized catalog, rather than retrying or silently omitting available identities. This is a call-count guard, not a dollar budget. Configure provider spending alerts separately. Cloud inference uses `store:false`; this is not a zero-retention guarantee. No continuous cloud video. No public HTTP exposure.
 
-1. Follow the [local setup](../AGENTS.md#local-testing). Enroll each garment using only its front photo. Use a steady side view of the rack, or a view of a folded stack. Start live preview and open the [Removal test](http://127.0.0.1:8000/#removal-test).
-2. Choose a scenario. Click **Capture Before**. Perform one action. If possible, click **Capture During** while the garment is visibly being lifted. Then click **Capture After**.
-3. Click **Predict removed garment** before selecting the actual outcome. Results use readable garment names. Hover, focus or tap a candidate to see its front photo. The actual-outcome picker also shows a reference photo for the selected garment. Choose the garment that was removed, or **No garment removed**, then click **Score trial**. Use **New trial** to keep the session tally while clearing the frames.
-4. Run hanging and folded removals, similar garments, occlusion, and empty-hanger controls. Record first-guess and shortlist hits, false alerts, and cases where the garment was not visible enough to score. Note if an extra capture was needed. The tally resets when leaving Scan; the test neither updates inventory nor adds training examples.
+## Verification and remaining work
 
-## Results and limits
-
-| Check | Result |
-| --- | --- |
-| Merged offline suite | 47 Python tests and 5 host C++ motion tests passed. Python byte-compilation, JavaScript syntax and the simulated frontend checks also passed. |
-| Physical camera preview | Classic ESP32-CAM, OV2640, AI Thinker pinout, Arduino-ESP32 3.3.2 CameraWebServer. A direct 640 × 480 JPEG decoded, and the local proxy reported fresh MJPEG frames. |
-| Physical browser trial | One stationary before/after control completed in Chrome and correctly reported no removal. This validates capture, prediction submission and scoring, but does not establish recognition accuracy. |
-| Candidate preview | A Chrome check with mocked prediction output verified readable candidate names, hover, keyboard focus, tap-style toggle and the actual-outcome reference photo. |
-| Side-view identification | Front-photo enrollment and synthetic folded matching passed. The first blind physical garment-removal trial is still pending. No top-one or top-three accuracy has been established on real garments. |
-| Automatic motion firmware | Built and exercised in host simulations and mocked transports as recorded in [verification](VERIFICATION.md). It was not flashed for the live CameraWebServer check. Physical timing, delivery retries and multi-camera behaviour remain open. |
-| Cloud model access | The provider's model lookup accepted the configured credential for `gpt-6.3-astra`, and the local service reported cloud mode with automatic inventory decisions disabled. No images were sent in the access check. |
-| Cloud recognition | Structured responses are covered by mock tests. No scored live cloud removal result has been recorded. Image-response compatibility, side-view accuracy, latency and cost still need a live trial. |
-
-For automatic motion tests, follow the [camera handover](../AGENTS.md#camera-testing-and-handover). Apart from the five approved reference crops above, keep wardrobe images, data stores, credentials and camera addresses outside the repository. Record only aggregate results and anonymized failure cases.
+- Prior physical setup: CameraWebServer on classic ESP32-CAM, OV2640, AI Thinker pinout; direct VGA JPEG and fresh MJPEG proxy verified. User reports acceptable Astra removal predictions but excessive cost. The existing separate ESP32 motion firmware was built previously; it is not required for live tracking.
+- New verification: 57 Python tests (48 previous + 9 live-tracking tests), simulated three-tab frontend workflow, Python compilation, JavaScript syntax, five host C++ motion tests. New tests use synthetic images/mocked provider and local approved reference import. Verify actual Terra/Luna response compatibility, cost, latency and side-view accuracy on the operator's separate computer.
+- Test hanging/folded removal, similar shirts, rapid removals, browsing, empty hangers, changed lighting/framing, camera disconnect and provider outage. Record aggregate results. Missing movement frames and activity during inference may be missed; the local thresholds and confidence cutoff need physical calibration. Model evidence may still be wrong; Wardrobe has manual availability correction. No fallback to a larger model is automatic. Use a stable camera and lower-priced tier first.
+- Roadmap: durable edge queue for events during inference, embeddings/shortlisting for catalogs above 20, device health, actual token/latency telemetry and model-cost/accuracy benchmark. Retain no personal images beyond the five previously approved tracked crops; protect all local runtime data and secrets.
