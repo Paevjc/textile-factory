@@ -70,7 +70,7 @@ def changed_view(before, after):
 def nearest(c, image, area, at):
     query = signature(image)
     distances = {}
-    for row in c.execute("""SELECT e.* FROM examples e JOIN garments g ON e.garment_id=g.id
+    for row in c.execute("""SELECT e.* FROM examples e JOIN active_garments g ON e.garment_id=g.id
                             WHERE (?='auto' OR g.last_area_id=? OR g.last_area_id='auto')
                             AND e.created_at<=?""", (area, area, at)):
         dist = sum(abs(x-y) for x,y in zip(query, json.loads(row["features"])))

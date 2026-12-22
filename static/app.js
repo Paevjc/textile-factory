@@ -3,7 +3,7 @@
 const $=s=>document.querySelector(s), panel=$("#panel");
 const E=(tag,text="",cls="")=>{const n=document.createElement(tag); n.textContent=text;n.className=cls;return n};
 function newUuid(){const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join("-")}
- let state,health,tab="outfit",currentSuggestion=null;
+ let state,health,tab=globalThis.location?.hash==="#removal-test"?"scan":"outfit",currentSuggestion=null;
  const slots=[["Layers",new Set(["jacket"])],["Tops",new Set(["shirt","t-shirt","polo","sweater"])],["Bottoms",new Set(["trousers","jeans","shorts"])]];
  const look=[undefined,undefined,undefined];
  let cleanupUpload;
@@ -23,7 +23,7 @@ const garments=()=>state.garments, garment=id=>garments().find(g=>g.id===id), na
 const byArea=id=>state.areas.find(a=>a.id===id)?.name||"Unknown area";
 const idSelect=arr=>arr.map(g=>[g.id,name(g)]);
  function photo(g,real=false){const a=E("article");if(g?.ref){const im=E("img");im.src="/"+(real?g.ref:g.art||g.ref);im.alt=name(g);im.loading="lazy";a.append(im)}a.append(E("h3",name(g)),E("p",g?.availability||"",g?.availability==="available"?"ok":"warn"));if(g?.learned)a.append(E("small",`${g.learned} confirmed views`));return a}
-function preview(ids){const grid=E("div","","preview");ids.filter(Boolean).forEach(id=>grid.append(photo(garment(id))));return grid}
+function preview(ids){const grid=E("div","","preview");ids.filter(Boolean).forEach(id=>grid.append(photo(garment(id)||state.archived_garments?.find(g=>g.id===id))));return grid}
 const localDate=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
 function catalog(){panel.append(E("h2","Wardrobe catalog"));const grid=E("div","","grid");
  garments().forEach(g=>{
@@ -31,6 +31,10 @@ function catalog(){panel.append(E("h2","Wardrobe catalog"));const grid=E("div","
   if(g.scene_hint)a.append(E("p","Last scan: "+g.scene_hint,"muted"));
   a.append(E("p","Last seen: "+(g.last_seen?new Date(g.last_seen).toLocaleString():"Unknown"),"muted"));
   if(g.availability!=="available")a.append(button("Put away",()=>api("/api/garments/"+g.id+"/put-away",{})));
+  a.append(action("Delete",()=>{
+   if(!confirm(`Delete ${name(g)} from your wardrobe? Past outfit records will be kept.`))return;
+   run(()=>api("/api/garments/"+g.id,{},"DELETE"))()
+  },"danger"));
   grid.append(a)
  });
  panel.append(grid);if(!garments().length)panel.append(E("p","Choose + Add clothes to start."))
@@ -118,12 +122,91 @@ function cameraPanel(){
    }catch(err){if(mounted){status.textContent="Camera status unavailable: "+err.message;status.className="warn"}}
    finally{polling=false}
  }
- controls.append(label("Camera IPv4",address),connect);
+ const jump=E("a","Go to removal test");jump.href="#removal-test";
+ controls.append(label("Camera IPv4",address),connect,jump);
  actions.append(start,stop,capture,disconnect,review);
  section.append(controls,status,viewport,motion,actions,E("p",health.mode==="cloud"?"Cloud vision checks hanging and folded items per snapshot using prior scans and references.":"Local mode: motion and colour hints only. No cloud requests.","muted"));
+ const test=removalTest();
+ section.append(test.node);
  panel.append(section);syncButtons();poll();
  const timer=setInterval(poll,1500);
- cameraCleanup=()=>{mounted=false;clearInterval(timer);stopImage()};
+ cameraCleanup=()=>{mounted=false;clearInterval(timer);stopImage();test.close()};
+}
+function removalTest(){
+ const node=E("section","","removal-test"), frames=E("div","","preview"),controls=E("div","","row");
+ node.id="removal-test";
+ const notice=E("p"), results=E("div"), tally=E("p","","muted");
+ notice.setAttribute("role","status");
+ const kind=select([["hanging","Hanging shirt"],["folded","Folded shirt"],["similar","Similar shirts"],["empty","Empty hanger / no garment removed"],["occluded","Occlusion / no garment removed"]],"hanging");
+ const labels=["Before","During","After"], shots=[null,null,null];
+ let busy=false,closed=false,attempt=null,total=0,top1=0,top3=0,controlsCount=0,falseAlerts=0;
+ const buttons=labels.map((title,i)=>action("Capture "+title,()=>take(i)));
+ const predict=action("Predict removed garment",async()=>{
+  busy=true;sync();notice.textContent="Comparing frames…";
+  try{
+   const data=new FormData();
+   for(const shot of shots.filter(Boolean))data.append("files",shot.blob,"frame.jpg");
+   const response=await api("/api/removal-test",data);
+   if(closed)return;
+   attempt=response;notice.textContent=response.reason;
+   const ids=response.candidates;
+   const list=E("ol");
+   ids.forEach(id=>{const g=garment(id);if(g){const item=E("li",name(g));list.append(item)}});
+   const truth=select([["none","No garment removed"],...idSelect(garments())],"","Reveal actual result…");
+   const score=action("Score trial",()=>{
+    if(!truth.value){notice.textContent="Select what actually happened first.";return}
+    truth.disabled=score.disabled=true;
+    if(truth.value==="none"){
+     controlsCount++;if(ids.length)falseAlerts++;
+     notice.textContent=ids.length?"False alert: nothing was removed.":"Correct: no removal reported."
+    }else{
+     total++;if(ids[0]===truth.value)top1++;if(ids.includes(truth.value))top3++;
+     notice.textContent=ids[0]===truth.value?"Correct first guess.":ids.includes(truth.value)?"Actual garment was in the shortlist.":"Actual garment was not identified."
+    }
+    tally.textContent=`This session · First guess ${top1}/${total} · Shortlist ${top3}/${total} · False alerts ${falseAlerts}/${controlsCount}`
+   });
+   results.replaceChildren(E("h3",ids.length?"Ranked candidates":"No supported removal"),list,label("Actual outcome",truth),score);
+  }catch(e){if(!closed)notice.textContent=e.message}
+  finally{busy=false;sync()}
+ },"primary");
+ function sync(){
+  buttons.forEach((b,i)=>b.disabled=busy||Boolean(attempt)||(i>0&&!shots[0])||(i===1&&Boolean(shots[2])));
+  predict.disabled=busy||Boolean(attempt)||!shots[0]||!shots[2];reset.disabled=busy;kind.disabled=busy||Boolean(shots[0]);
+ }
+ function clear(){
+  for(let i=0;i<shots.length;i++){if(shots[i])URL.revokeObjectURL(shots[i].url);shots[i]=null}
+ }
+ function show(){
+  frames.replaceChildren();
+  shots.forEach((shot,i)=>{
+   const card=E("article");card.append(E("h3",labels[i]));
+   if(shot){const im=E("img");im.src=shot.url;im.alt=labels[i]+" test frame";card.append(im)}
+   else card.append(E("p",i===1?"Optional: hold the garment in view as it leaves.":"Waiting for frame","muted"));
+   frames.append(card)
+  })
+ }
+ async function take(i){
+  busy=true;sync();
+  try{
+   const r=await fetch("/api/live-camera/test-frame",{cache:"no-store"});
+   if(!r.ok)throw Error((await r.json()).detail);
+   const blob=await r.blob();
+   if(closed)return;
+   if(i===0)clear();
+   if(shots[i])URL.revokeObjectURL(shots[i].url);
+   shots[i]={blob,url:URL.createObjectURL(blob)};
+   notice.textContent=labels[i]+" frame captured.";show()
+  }catch(e){if(!closed)notice.textContent=e.message}
+  finally{busy=false;sync()}
+ }
+ const reset=action("New trial",()=>{clear();attempt=null;results.replaceChildren();notice.textContent="";show();sync()});
+ controls.append(...buttons,predict,reset);
+ node.append(E("h2","Removal test"),E("p","Connect and start preview. Keep the camera steady. Capture before, optionally during, and after one action. Reveal the answer only after the prediction."),
+  label("Test scenario",kind),controls,frames,notice,results,tally,
+  E("p",health.mode==="cloud"?"Predict sends only these chosen frames and front references to cloud vision.":"Local mode ranks colour matches; it may not distinguish similar shirts.","muted"),
+  E("p","Test frames and scores reset when you leave Scan. The test does not update inventory or training examples.","muted"));
+ show();sync();
+ return {node,close(){closed=true;clear()}};
 }
  function scan(){cameraPanel();panel.append(E("h2","Scan a storage area"),E("p",health.mode==="cloud"?"Selected photos and confirmed examples will be sent to the cloud vision model.":"Local colour matching suggests possibilities for review. Keep the camera still and compare before and after views."));
  const files=input("file");files.accept="image/jpeg,image/png,image/webp";files.multiple=true;const row=E("div","","row");
@@ -264,6 +347,7 @@ function history(){panel.append(E("h2","Confirmed wear history"));for(const h of
  function render(){if(cleanupUpload){cleanupUpload();cleanupUpload=null}if(cameraCleanup){cameraCleanup();cameraCleanup=null}panel.replaceChildren();document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));if(tab!=="add")({catalog,scan,reviews,outfit,today,planner,history})[tab]();}
  async function refresh(){[state,health]=await Promise.all([api("/api/state"),api("/health")]);$("#mode").textContent=health.mode==="cloud"?"Cloud · Astra":"Local mode";render()}
  $("#add").onclick=()=>{if(state){msg("");enroll()}};
-document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{if(!state){msg("The app is still loading. If this persists, refresh the page.");return}tab=b.dataset.tab;msg("");render()});
-refresh().catch(e=>{msg("Unable to load the wardrobe: "+e.message);panel.replaceChildren(E("p","Check the Python server and reload this page."));$("#mode").textContent="Connection error"});
+ document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>{if(!state){msg("The app is still loading. If this persists, refresh the page.");return}tab=b.dataset.tab;msg("");render()});
+ refresh().then(()=>{if(globalThis.location?.hash==="#removal-test")$("#removal-test")?.scrollIntoView()})
+  .catch(e=>{msg("Unable to load the wardrobe: "+e.message);panel.replaceChildren(E("p","Check the Python server and reload this page."));$("#mode").textContent="Connection error"});
 })();

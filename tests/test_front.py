@@ -100,3 +100,30 @@ class FrontPhoto(unittest.TestCase):
         self.assertEqual(garments[red]["learned"],0)
         self.assertIn(blue,scan()["proposal"]["candidates"])
         self.assertFalse(self.w.state()["history"])
+
+    def test_removal_test_ranks_and_does_not_modify_wardrobe(self):
+        red = self.enroll("red").json()["id"]
+        before = self.w.state()
+        for final,expected in [(fixture(),[red]),(fixture("red",True),[])]:
+            r=self.client.post("/api/removal-test",files=[("files",("before.png",fixture("red",True))),
+                                                          ("files",("after.png",final))])
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()["candidates"],expected)
+        self.assertEqual(self.w.state(),before)
+        with self.w.store.tx() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM captures").fetchone()[0],0)
+
+    def test_delete_excludes_garment_from_matching_but_preserves_history(self):
+        red = self.enroll("red").json()["id"]
+        res=self.client.post("/api/wear",json={"garment_ids":[red],"worn_at":now()})
+        self.assertEqual(res.status_code,200,res.text)
+        for _ in range(2):
+            self.assertEqual(self.client.delete("/api/garments/"+red).status_code,200)
+        state=self.w.state()
+        self.assertEqual(state["garments"],[])
+        self.assertEqual(state["archived_garments"][0]["id"],red)
+        self.assertEqual(state["history"][0]["ids"],[red])
+        r=self.client.post("/api/removal-test",files=[("files",("before.png",fixture("red",True))),
+                                                      ("files",("after.png",fixture()))])
+        self.assertEqual(r.json()["candidates"],[])
+        self.assertEqual(self.enroll("red").status_code,200)

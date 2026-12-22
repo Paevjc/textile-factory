@@ -276,6 +276,11 @@ class CameraManager:
 
         return frames(), close
 
+    def preview_frame(self):
+        if not self.active or self.active["stop"] or not self.latest or time.monotonic()-self.latest.received > MAX_FRAME_AGE:
+            raise CameraError("No fresh preview frame. Start preview or wait for the feed.", 409)
+        return self.latest
+
     async def snapshot(self, capture_id):
         """Reserve one capture; caller must call finish_snapshot in finally."""
         if not self.ip or self.connecting:
@@ -287,9 +292,7 @@ class CameraManager:
             if self.retry and self.retry[0] == capture_id:
                 return self.retry[1], self.retry[2]
             if self.active:
-                if self.active["stop"] or not self.latest or time.monotonic()-self.latest.received > MAX_FRAME_AGE:
-                    raise CameraError("No fresh preview frame. Wait for the feed or stop and retry.", 409)
-                frame = self.latest
+                frame = self.preview_frame()
             else:
                 frame = await self.read_jpeg(self.ip)
             self.retry = (capture_id, self.area_id, frame)

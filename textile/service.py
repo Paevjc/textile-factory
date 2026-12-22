@@ -4,6 +4,8 @@ import itertools
 import json
 import os
 import threading
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from datetime import datetime, timezone, date, timedelta
 from uuid import uuid4
 from PIL import Image, ImageOps
@@ -48,8 +50,10 @@ class Wardrobe:
             return {"areas":records(c.execute("SELECT * FROM areas ORDER BY name")),
              "garments":records(c.execute("""SELECT g.*,i.art,i.swatch,h.description AS scene_hint,
                  (SELECT count(*) FROM examples e WHERE e.garment_id=g.id AND e.kind='confirmed') AS learned
-                 FROM garments g LEFT JOIN illustrations i ON i.garment_id=g.id
+                 FROM active_garments g LEFT JOIN illustrations i ON i.garment_id=g.id
                  LEFT JOIN scene_hints h ON h.garment_id=g.id AND h.observed_at=g.updated_at ORDER BY category,id""")),
+             "archived_garments":records(c.execute("""SELECT g.id,g.category,g.color,'deleted' AS availability
+                 FROM garments g JOIN deleted_garments d ON d.id=g.id""")),
              "reviews":[decoded(r,"proposal") for r in c.execute("""SELECT r.*,json_extract(c.frames,'$[#-1]') AS latest
                  FROM reviews r JOIN captures c ON c.id=r.capture_id WHERE r.status='pending'""")],
              "suggestions":[decoded(r,"ids","review_ids") for r in c.execute("SELECT * FROM suggestions WHERE confirmed=0 ORDER BY created_at DESC")],
@@ -76,7 +80,7 @@ class Wardrobe:
             if not c.execute("SELECT 1 FROM areas WHERE id=?",(area,)).fetchone():
                 raise ValueError("unknown area")
             ref=self._write_image(photo)
-            if c.execute("SELECT 1 FROM garments WHERE ref=?",(ref,)).fetchone():
+            if c.execute("SELECT 1 FROM active_garments WHERE ref=?",(ref,)).fetchone():
                 raise ValueError("This front photo is already in your wardrobe.")
             at=now()
             g=self._new(c,category,color.strip() or swatch,"unknown",area,at,ref,None)
@@ -85,6 +89,27 @@ class Wardrobe:
                 features=signature(cut,cut.getchannel("A"))
             c.execute("INSERT INTO examples VALUES(?,?,?,?,?)",(g,ref,dump(features),at,"front"))
             return g
+
+    def delete_garment(self,g):
+        with self.lock,self.store.tx() as c:
+            if not c.execute("SELECT 1 FROM garments WHERE id=?",(g,)).fetchone():
+                return False
+            c.execute("INSERT OR IGNORE INTO deleted_garments VALUES(?)",(g,))
+            for row in c.execute("SELECT * FROM reviews WHERE status='pending'").fetchall():
+                p=json.loads(row["proposal"])
+                if g not in p["candidates"] and p["garment_id"]!=g: continue
+                p["candidates"]=[candidate for candidate in p["candidates"] if candidate!=g]
+                if p["garment_id"]==g: p["garment_id"]=None
+                if p["garment_id"] or p["candidates"]:
+                    if p["action"]=="count":
+                        p.update(action="review",count=None,reason="Candidate list changed after a garment was deleted.")
+                    c.execute("UPDATE reviews SET proposal=? WHERE id=?",(dump(p),row["id"]))
+                else:
+                    c.execute("UPDATE reviews SET status='dismissed' WHERE id=?",(row["id"],))
+            for row in c.execute("SELECT id,ids FROM suggestions WHERE confirmed=0").fetchall():
+                if g in json.loads(row["ids"]):
+                    c.execute("DELETE FROM suggestions WHERE id=?",(row["id"],))
+            return True
 
     def _local_review(self, paths, prior, area, at):
         # Compare only photos of the same storage area. Never auto-apply a local match.
@@ -102,6 +127,36 @@ class Wardrobe:
             p.candidates=nearest(c,image,area,at)
         if p.candidates: p.reason+=" Possible colour matches, closest first."
         return views,[p]
+
+    def removal_test(self, raw_frames):
+        photos=[jpeg(raw) for raw in raw_frames]
+        # Compare on the existing matcher without writing captures, images or inventory.
+        with Image.open(io.BytesIO(photos[0])) as before, Image.open(io.BytesIO(photos[-1])) as after:
+            box=changed_view(before,after)
+            if not self.model:
+                if not box:
+                    return {"candidates":[],"mode":"offline","reason":"No isolated change found. A missing or hidden item is not proof of removal."}
+                rect=tuple(round(n*size/1000) for n,size in zip(box,(*before.size,*before.size)))
+                with self.store.tx() as c:
+                    ids=nearest(c,before.crop(rect),"auto",now())
+                return {"candidates":ids,"mode":"offline",
+                        "reason":"Ranked by colour in the changed region of the earlier frame. Change alone does not confirm removal."}
+        with self.store.tx() as c:
+            area=dict(c.execute("SELECT * FROM areas WHERE id='auto'").fetchone())
+            garments=records(c.execute("SELECT * FROM active_garments"))
+        with TemporaryDirectory() as tmp:
+            paths=[Path(tmp)/f"{i}.jpg" for i in range(len(photos))]
+            for path,photo in zip(paths,photos): path.write_bytes(photo)
+            proposals=self.model.analyze(paths,[],garments,[],area,[area],self.store.root)
+        known={g["id"] for g in garments}
+        candidates=[]
+        for p in proposals:
+            if p.action=="remove" and p.evidence=="observed_removal":
+                for g in [p.garment_id,*p.candidates]:
+                    if g in known and g not in candidates: candidates.append(g)
+        return {"candidates":candidates[:3],"mode":"cloud",
+                "reason":"Cloud vision proposed matches from observed removal." if candidates else
+                "Cloud vision did not identify a removal it could support from the sequence."}
 
     def capture(self, capture_id, area_id, source, captured_at, raw_frames, fixture=None):
         if source not in {"camera","phone","setup","demo"}: raise ValueError("unknown source")
@@ -124,7 +179,7 @@ class Wardrobe:
                 prior=c.execute("""SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed'
                     AND (?!='auto' OR source=?) ORDER BY captured_at DESC LIMIT 1""",(area_id,at,area_id,source)).fetchone()
                 areas=records(c.execute("SELECT * FROM areas"))
-                garments=records(c.execute("SELECT * FROM garments"))
+                garments=records(c.execute("SELECT * FROM active_garments"))
                 if self.model:
                     for garment in garments:
                         garment["examples"]=[r[0] for r in c.execute(
@@ -164,7 +219,7 @@ class Wardrobe:
         c.execute("INSERT INTO events VALUES(?,?,?,?,?,?)",(uid(),capture_id,g,action,at,reason))
 
     def _transition(self,c,g,action,area,at,reason,capture_id=None,ref=None):
-        row=c.execute("SELECT * FROM garments WHERE id=?",(g,)).fetchone()
+        row=c.execute("SELECT * FROM active_garments WHERE id=?",(g,)).fetchone()
         if not row: raise ValueError("unknown garment")
         if at<row["updated_at"]: return False
         # Repeated observations update last_seen without generating duplicate inventory events.
@@ -214,7 +269,7 @@ class Wardrobe:
 
     def _apply(self,c,cap,area,at,paths,proposals,fixture=False,source="phone"):
         if len(proposals)>40: raise ValueError("too many proposals")
-        known={r["id"]:dict(r) for r in c.execute("SELECT * FROM garments")}
+        known={r["id"]:dict(r) for r in c.execute("SELECT * FROM active_garments")}
         visible={r["id"] for r in c.execute("SELECT id FROM areas WHERE visible=1")}
         # Validate complete model output before applying any state change.
         for p in proposals:
@@ -236,7 +291,7 @@ class Wardrobe:
             dest=p.destination_area_id or area
             if dest!=area and c.execute("SELECT 1 FROM captures WHERE area_id=? AND captured_at>? AND status='processed'",(dest,at)).fetchone(): clear=False
             if p.action=="add" and clear and p.evidence=="distinct_new" and p.category and p.bbox and not p.candidates and not p.garment_id:
-                if not c.execute("SELECT 1 FROM garments WHERE ref=?",(ref,)).fetchone():
+                if not c.execute("SELECT 1 FROM active_garments WHERE ref=?",(ref,)).fetchone():
                     g=self._new(c,p.category,p.color,p.pattern,dest,at,ref,cap)
                     self._remember_scene(c,g,at,p.model_dump())
                     continue
@@ -266,7 +321,7 @@ class Wardrobe:
             if r.learn:
                 if r.action not in {"present","remove"} or p["action"]=="count" or p["evidence"]=="absence":
                     raise ValueError("Only learn from a confirmed visible item")
-                item=c.execute("SELECT updated_at FROM garments WHERE id=?",(r.garment_id,)).fetchone()
+                item=c.execute("SELECT updated_at FROM active_garments WHERE id=?",(r.garment_id,)).fetchone()
                 if not item or item["updated_at"]>at:
                     raise ValueError("Rescan before learning from an older view")
                 with Image.open(self.store.root/review["ref"]) as view:
@@ -306,7 +361,7 @@ class Wardrobe:
         if len(ids)!=len(set(ids)) or not ids: raise ValueError("invalid outfit IDs")
         garments=[]
         for g in ids:
-            row=c.execute("SELECT * FROM garments WHERE id=?",(g,)).fetchone()
+            row=c.execute("SELECT * FROM active_garments WHERE id=?",(g,)).fetchone()
             if not row: raise ValueError("unknown garment")
             garments.append(dict(row))
         if require_slots and (sum(g["category"] in TOP for g in garments)!=1 or sum(g["category"] in BOTTOM for g in garments)!=1 or sum(g["category"]=="jacket" for g in garments)>1 or any(g["category"] not in TOP|BOTTOM|{"jacket"} for g in garments)):
@@ -315,7 +370,7 @@ class Wardrobe:
 
     def recommend(self,occasion):
         with self.store.tx() as c:
-            available=records(c.execute("SELECT * FROM garments WHERE availability='available' ORDER BY id"))
+            available=records(c.execute("SELECT * FROM active_garments WHERE availability='available' ORDER BY id"))
         tops=[g for g in available if g["category"] in TOP]; bottoms=[g for g in available if g["category"] in BOTTOM]
         jackets=[g for g in available if g["category"]=="jacket"]
         candidates=[]
@@ -342,6 +397,7 @@ class Wardrobe:
         with self.lock,self.store.tx() as c:
             for can in ranked:
                 if len(out)>=3: break
+                if any(not c.execute("SELECT 1 FROM active_garments WHERE id=?",(g,)).fetchone() for g in can["ids"]): continue
                 if any(g["availability"]!="available" for g in self._outfit(c,can["ids"])): continue
                 i=self._suggest(c,can["ids"],now(),"recommendation")
                 out.append({"id":i,**can})

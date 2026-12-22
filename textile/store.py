@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS garments(id TEXT PRIMARY KEY,category TEXT NOT NULL,c
  availability TEXT NOT NULL,area_id TEXT REFERENCES areas(id),last_area_id TEXT REFERENCES areas(id),
  last_seen TEXT,updated_at TEXT NOT NULL,ref TEXT);
 CREATE TABLE IF NOT EXISTS illustrations(garment_id TEXT PRIMARY KEY REFERENCES garments(id),art TEXT,swatch TEXT);
+CREATE TABLE IF NOT EXISTS deleted_garments(id TEXT PRIMARY KEY REFERENCES garments(id));
+CREATE VIEW IF NOT EXISTS active_garments AS
+ SELECT g.* FROM garments g WHERE NOT EXISTS(SELECT 1 FROM deleted_garments d WHERE d.id=g.id);
 CREATE TABLE IF NOT EXISTS scene_hints(garment_id TEXT PRIMARY KEY REFERENCES garments(id),
  observed_at TEXT NOT NULL,description TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS examples(garment_id TEXT REFERENCES garments(id),ref TEXT,features TEXT,

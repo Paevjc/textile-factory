@@ -86,6 +86,19 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     async def live_status():
         return JSONResponse(live.status(),headers={"Cache-Control":"no-store","Cross-Origin-Resource-Policy":"same-origin"})
 
+    @app.get("/api/live-camera/test-frame")
+    async def test_frame():
+        return Response(live.preview_frame().image,media_type="image/jpeg",headers={"Cache-Control":"no-store"})
+
+    @app.post("/api/removal-test")
+    async def removal_test(files:list[UploadFile]=File(...)):
+        if not 2<=len(files)<=3:
+            raise ValueError("Provide before and after frames, with an optional removal frame in between")
+        raw=[await f.read(MAX_BYTES+1) for f in files]
+        try: return await run_in_threadpool(w.removal_test,raw)
+        except (ValueError,UnidentifiedImageError,Image.DecompressionBombError): raise
+        except Exception: raise HTTPException(502,"Test analysis failed; check model configuration and retry") from None
+
     @app.post("/api/live-camera/connect")
     async def live_connect(config:CameraConnection):
         def check_area():
@@ -145,6 +158,10 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
         at=timestamp(p.occurred_at.isoformat()) if p.occurred_at else now()
         if datetime.fromisoformat(at)>datetime.now(timezone.utc): raise ValueError("future event")
         w.put_away(g,p.area_id,at); return {"ok":True}
+    @app.delete("/api/garments/{g}")
+    def delete_garment(g:UUID):
+        if not w.delete_garment(str(g)): raise HTTPException(404,"Garment not found")
+        return {"ok":True}
     @app.post("/api/recommend")
     def recommend(s:Suggestion): return {"outfits":w.recommend(s.occasion)}
     @app.post("/api/favorites")

@@ -136,6 +136,13 @@ class CameraApiTests(unittest.TestCase):
         self.assertEqual(snapshot.status_code,200,snapshot.text)
         self.assertEqual(len(self.wardrobe.state()["reviews"]),1)
 
+    def test_test_frame_does_not_start_or_persist_capture(self):
+        self.connect()
+        r=self.client.get("/api/live-camera/test-frame")
+        self.assertEqual(r.status_code,409)
+        self.assertEqual([path for _,_,path in self.fake.calls],["/capture"])
+        self.assertEqual(self.wardrobe.state()["reviews"],[])
+
     def test_connect_and_preview_do_not_persist_or_infer(self):
         self.connect()
         r=self.client.get("/api/live-camera/stream")
