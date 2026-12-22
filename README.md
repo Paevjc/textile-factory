@@ -4,6 +4,8 @@ A single-user wardrobe tracker and outfit customizer. It tracks hanging/folded g
 
 ## Quick start (no hardware, no credentials)
 
+The default `main` branch includes automatic camera tracking. See [local testing in AGENTS.md](AGENTS.md#local-testing) for Windows setup, updating an existing clone and testing the app with five sample garments.
+
 Python 3.12; dependencies are pinned to the versions used for baseline verification.
 
 ```bash
