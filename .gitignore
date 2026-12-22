@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/
+artifacts/
+*.db
+*.sqlite*
+*.gguf
+*.pt
+*.onnx
+*.pem
+*.key
+firmware/**/secrets.h
