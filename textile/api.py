@@ -13,6 +13,7 @@ from .service import Wardrobe, MAX_BYTES
 from .models import Astra, MODEL
 from .demo import scenario
 from .camera import CameraManager, CameraConnection, CameraSnapshot, CameraError
+from .motion import motion_router
 
 def create_app(root=None, model=None, threshold=None, camera_transport=None):
     if model is None and os.environ.get("TEXTILE_MODE","offline")=="cloud":
@@ -22,7 +23,8 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     w=Wardrobe(root or os.environ.get("TEXTILE_DATA_DIR","data"),model,threshold)
     # Single-worker prototype: interrupted requests are retryable after restart.
     with w.store.tx() as c: c.execute("UPDATE captures SET status='failed' WHERE status='processing'")
-    app=FastAPI(title="Textile Factory",version="0.2.0")
+    app=FastAPI(title="Textile Factory",version="0.3.0")
+    app.include_router(motion_router(w))
     live=CameraManager(camera_transport)
     app.state.live_camera=live
     app.state.wardrobe=w

@@ -8,3 +8,27 @@
 .camera-viewport [hidden]{display:none!important}
 .camera-placeholder{color:#c9d6cd;text-align:center;padding:16px;font-size:.95rem}
 @media(max-width:560px){.camera-panel{padding:12px}.camera-panel .row label{align-items:flex-start;flex-direction:column}.camera-viewport{aspect-ratio:4/3}}
+
+/* Compact per-area controls keep the independent manual preview within reach. */
+.motion-panel .row{justify-content:space-between;margin:0}
+.motion-panel p{margin:6px 0;overflow-wrap:anywhere}
+.motion-panel p:empty{display:none}
+.motion-areas{border:0;min-width:0;margin:12px 0 0;padding:0}
+.motion-area,.motion-name{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.motion-area{justify-content:space-between;border-top:1px solid #deded2;padding:12px 0}
+.motion-area:last-child{padding-bottom:0}
+.motion-area>div{min-width:0;overflow-wrap:anywhere}
+.motion-name span{border-radius:12px;background:#f2f2ef;font-size:.8rem;padding:3px 9px}
+.motion-name .ok{background:#e8f3ea}
+.motion-area p{margin:4px 0 0}
+
+/* Keep the one-time settings selectable and readable on narrow screens. */
+.motion-setup{background:#f0f5ee;border-radius:6px;padding:14px;margin-bottom:12px;font-size:.9rem;overflow-wrap:anywhere}
+.motion-setup code{display:block;user-select:all;background:white;border:1px solid #d8dcd2;border-radius:4px;padding:9px;margin:5px 0 12px}
+@media(max-width:560px){.motion-area>div{flex-basis:100%}.motion-area button{width:100%}}
+
+/* Fit two or three scene photos and an optional detail without cropping the rail. */
+.motion-frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px;margin-bottom:12px}
+.motion-frames figure{margin:0}
+.motion-frames figcaption{font-size:.86rem;font-weight:600;margin-bottom:5px}
+.motion-frames img{display:block;aspect-ratio:4/3}

@@ -50,6 +50,15 @@ class Astra:
             "All fields required, use null where irrelevant. Confidence is action confidence, not calibrated probability. "
             "Do not add a hanger. A return requires garment in storage, not merely carried nearby."
         )
+        if area.get("sequence")=="motion":
+            # Keep the same frame numbering in the prompt, evidence checks and stored batch.
+            instructions += (
+                " This fixed camera sees only the scanned area. Leave destination_area_id null. "
+                "Frame 0 is the baseline. Use only the final settled frame for add, present and count. "
+                "Only a three-frame sequence has a movement view (frame 1). Cite it for a directly observed removal. "
+                "With two frames or unclear movement, request review for a possible removal. "
+                "Skip unchanged items. Return an empty proposals list for no inventory change."
+            )
         content=[{"type":"input_text","text":instructions+"\nScanned area: "+json.dumps(area)+"\nConfigured areas: "+json.dumps(areas)}]
         for i,path in enumerate(prior):
             content += [{"type":"input_text","text":f"Prior area view {i}"},image_part(path)]

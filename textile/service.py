@@ -14,6 +14,9 @@ TOP={"t-shirt","shirt","polo","sweater"}
 BOTTOM={"trousers","jeans","shorts"}
 MAX_BYTES=6*1024*1024
 
+class MotionProcessingError(Exception):
+    """A validated camera batch failed analysis and can be retried."""
+
 def uid(): return str(uuid4())
 def dump(x): return json.dumps(x,separators=(",",":"))
 def jpeg(raw):
@@ -38,7 +41,11 @@ class Wardrobe:
         with self.store.tx() as c:
             return {"areas":records(c.execute("SELECT * FROM areas ORDER BY name")),
              "garments":records(c.execute("SELECT * FROM garments ORDER BY category,id")),
-             "reviews":[decoded(r,"proposal") for r in c.execute("SELECT * FROM reviews WHERE status='pending'")],
+             # Show the entire before/after sequence for manual review, including offline.
+             "reviews":[decoded(r,"proposal","motion_frames") for r in c.execute("""
+                SELECT r.*,c.area_id,c.captured_at,
+                       CASE WHEN c.source='motion' THEN c.frames ELSE 'null' END AS motion_frames
+                FROM reviews r JOIN captures c ON r.capture_id=c.id WHERE r.status='pending'""")],
              "suggestions":[decoded(r,"ids","review_ids") for r in c.execute("SELECT * FROM suggestions WHERE confirmed=0 ORDER BY created_at DESC")],
              "history":[decoded(r,"ids") for r in c.execute("SELECT * FROM history ORDER BY worn_at DESC")],
              "favorites":[decoded(r,"ids") for r in c.execute("SELECT * FROM favorites")],
@@ -57,11 +64,12 @@ class Wardrobe:
         return name
 
     def capture(self, capture_id, area_id, source, captured_at, raw_frames, fixture=None):
-        if source not in {"camera","phone","setup","demo"}: raise ValueError("unknown source")
+        if source not in {"camera","motion","phone","setup","demo"}: raise ValueError("unknown source")
         at=timestamp(captured_at)
         if datetime.fromisoformat(at)>datetime.now(timezone.utc)+timedelta(minutes=5):
             raise ValueError("capture timestamp in future")
         if not 1<=len(raw_frames)<=4: raise ValueError("provide 1–4 chronological frames")
+        if source=="motion" and len(raw_frames) not in (2,3): raise ValueError("invalid camera sequence")
         data=[jpeg(raw) for raw in raw_frames]
         digest=hashlib.sha256(dump([area_id,source,at]+[hashlib.sha256(b).hexdigest() for b in data]).encode()).hexdigest()
         with self.lock:
@@ -73,8 +81,11 @@ class Wardrobe:
                     c.execute("DELETE FROM captures WHERE id=?",(capture_id,))
                 area=c.execute("SELECT * FROM areas WHERE id=?",(area_id,)).fetchone()
                 if not area: raise ValueError("unknown area")
-                if source=="camera" and not area["visible"]: raise ValueError("camera area not marked visible")
-                prior=c.execute("SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed' ORDER BY captured_at DESC LIMIT 1",(area_id,at)).fetchone()
+                if source in {"camera","motion"} and not area["visible"]: raise ValueError("camera area not marked visible")
+                # A fixed camera supplies its own baseline, even after a phone or setup scan.
+                prior=None
+                if source!="motion":
+                    prior=c.execute("SELECT frames FROM captures WHERE area_id=? AND captured_at<? AND status='processed' ORDER BY captured_at DESC LIMIT 1",(area_id,at)).fetchone()
                 areas=records(c.execute("SELECT * FROM areas"))
                 garments=records(c.execute("SELECT * FROM garments"))
                 pending=[decoded(r,"proposal") for r in c.execute("SELECT * FROM reviews WHERE status='pending'")]
@@ -83,18 +94,23 @@ class Wardrobe:
             try:
                 if fixture is not None: proposals=fixture
                 elif self.model:
+                    context=dict(area)
+                    if source=="motion": context["sequence"]="motion"
                     proposals=self.model.analyze([self.store.root/p for p in paths],
                         [self.store.root/p for p in json.loads(prior["frames"])[-1:]] if prior else [],
-                        garments,pending,dict(area),areas,self.store.root)
+                        garments,pending,context,areas,self.store.root)
                 else:
+                    # The settled view is the most useful offline review image.
+                    frame=len(paths)-1 if source=="motion" else 0
                     proposals=[Proposal(action="review",garment_id=None,destination_area_id=None,candidates=[],category=None,color=None,pattern=None,
-                        confidence=0,evidence="partial",frame=0,bbox=None,count=None,reason="Offline mode: image stored; manual review required.")]
+                        confidence=0,evidence="partial",frame=frame,bbox=None,count=None,reason="Offline mode: image stored; manual review required.")]
                 with self.store.tx() as c:
                     self._apply(c,capture_id,area_id,at,paths,proposals,fixture is not None,source)
                     c.execute("UPDATE captures SET status='processed' WHERE id=?",(capture_id,))
-            except Exception:
+            except Exception as exc:
                 with self.store.tx() as c:
                     c.execute("UPDATE captures SET status='failed' WHERE id=?",(capture_id,))
+                if source=="motion": raise MotionProcessingError() from exc
                 raise
         return {"id":capture_id,"status":"processed","duplicate":False}
 
@@ -138,9 +154,15 @@ class Wardrobe:
 
     def _review(self,c,capture_id,p,ref):
         # Deduplicate unresolved sightings with identical evidence/candidates, keeping original selection time.
-        for r in c.execute("SELECT * FROM reviews WHERE status='pending'"):
+        for r in c.execute("""SELECT r.*,c.captured_at AS old_at,cur.captured_at AS new_at
+                FROM reviews r JOIN captures c ON r.capture_id=c.id
+                JOIN captures cur ON cur.id=? AND cur.area_id=c.area_id
+                WHERE r.status='pending' AND r.ref=?""",(capture_id,ref)):
             old=json.loads(r["proposal"])
-            if ref==r["ref"] and p.action==old["action"] and p.garment_id==old["garment_id"] and set(p.candidates)==set(old["candidates"]):
+            if p.action==old["action"] and p.garment_id==old["garment_id"] and set(p.candidates)==set(old["candidates"]):
+                # A rescan can confirm a pending sighting. Never redate an outfit selection.
+                if p.action in {"review","present","add"} and r["new_at"]>r["old_at"]:
+                    c.execute("UPDATE reviews SET capture_id=?,proposal=? WHERE id=?",(capture_id,p.model_dump_json(),r["id"]))
                 return r["id"]
         i=uid(); c.execute("INSERT INTO reviews VALUES(?,?,?,?,?)",(i,capture_id,p.model_dump_json(),ref,"pending"))
         return i
@@ -168,6 +190,13 @@ class Wardrobe:
         for p in proposals:
             ref=self._crop(paths,p)
             clear=threshold is not None and p.confidence>=threshold and not stale and p.garment_id not in conflicts
+            if source=="motion":
+                # The baseline is historical. Only a middle view can show a removal,
+                # and only the settled view can establish the new contents of this area.
+                if p.action=="remove":
+                    clear=clear and len(paths)==3 and p.frame==1 and paths[1] not in (paths[0],paths[2])
+                else:
+                    clear=clear and p.frame==len(paths)-1
             if p.garment_id and at<known[p.garment_id]["updated_at"]: clear=False
             dest=p.destination_area_id or area
             if dest!=area and c.execute("SELECT 1 FROM captures WHERE area_id=? AND captured_at>? AND status='processed'",(dest,at)).fetchone(): clear=False
@@ -177,7 +206,8 @@ class Wardrobe:
             if p.action=="present" and clear and p.evidence=="visible_in_storage" and p.garment_id and p.bbox and not (set(p.candidates)-{p.garment_id}):
                 self._transition(c,p.garment_id,"present",dest,at,p.reason,cap)
                 # Unambiguous later view resolves single-ID return/presence reviews only.
-                for r in c.execute("SELECT * FROM reviews WHERE status='pending'").fetchall():
+                for r in c.execute("""SELECT r.* FROM reviews r JOIN captures c ON r.capture_id=c.id
+                          WHERE r.status='pending' AND c.area_id=? AND c.captured_at<=?""",(dest,at)).fetchall():
                     old=json.loads(r["proposal"])
                     if old["action"] in {"present","review"} and old["garment_id"]==p.garment_id and not (set(old["candidates"])-{p.garment_id}):
                         c.execute("UPDATE reviews SET status='resolved' WHERE id=?",(r["id"],))
