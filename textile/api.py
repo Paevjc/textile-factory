@@ -121,7 +121,12 @@ def create_app(root=None, model=None, threshold=None, camera_transport=None):
     async def tracking_start(request:Request,config:TrackingStart | None=None):
         # Local console only; do not let a cross-site request arm paid monitoring.
         if not can_manage(request): raise HTTPException(403,"Start tracking from the local console")
-        return tracker.start(config.model if config else None)
+        return tracker.start(config.model,config.confidence) if config else tracker.start()
+    @app.post("/api/live-camera/tracking/baseline")
+    async def retake_baseline(request:Request):
+        """Only an explicit local request can discard the locked camera view."""
+        if not can_manage(request): raise HTTPException(403,"Retake the baseline from the local console")
+        return tracker.retake()
     @app.post("/api/live-camera/tracking/reviews/{event_id}")
     async def tracking_review(event_id:UUID,choice:TrackingResolution,request:Request):
         """Only the local console can confirm a camera suggestion."""

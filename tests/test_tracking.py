@@ -108,6 +108,8 @@ class DetectorTests(unittest.TestCase):
         events=[event for i,raw in enumerate(sequence) if (event:=d.sample(frame(raw,i*.25)))]
         self.assertEqual([[f.image for f in e] for e in events],[[BEFORE,AFTER],[AFTER,BEFORE]])
         self.assertTrue(d.metrics["baseline_ready"])
+        self.assertEqual(d.baseline[0].received,1.0)
+        self.assertGreater(d.scene[0].received,d.baseline[0].received)
         self.assertTrue(valid_sequence([BEFORE,AFTER]))
         self.assertFalse(valid_sequence([BEFORE,BEFORE]))
 
@@ -120,6 +122,40 @@ class DetectorTests(unittest.TestCase):
         self.assertGreater(before.getpixel((before.width//2,before.height//2))[0],180)
         self.assertLess(after.getpixel((after.width//2,after.height//2))[0],160)
         self.assertIsNone(focus_views(BEFORE,shifted(BEFORE,8,4)))
+
+    def test_handheld_edges_do_not_move_locked_baseline(self):
+        """Half-thumbnail-pixel shifts across fabric edges must not trigger a paid event."""
+        with Image.open(io.BytesIO(BEFORE)) as image:
+            draw=ImageDraw.Draw(image)
+            for x in range(25,245,13):
+                draw.rectangle((x,50,x+5,195),fill="#292929")
+            buf=io.BytesIO();image.save(buf,"JPEG")
+        original=buf.getvalue()
+        d=SequenceDetector()
+        for i in range(6): d.sample(frame(original,i*.25))
+        locked=d.baseline
+        self.assertIsNotNone(locked)
+        for i,(dx,dy) in enumerate([(2,2),(12,0),(-6,6),(0,0)]):
+            displaced=shifted(original,dx,dy)
+            for j in range(12):
+                self.assertIsNone(d.sample(frame(displaced,1.5+3*i+.25*j)))
+                self.assertIs(d.baseline,locked)
+        self.assertIs(d.scene,locked)
+
+    def test_obstruction_holds_lock_until_original_view_returns(self):
+        """A covered lens and a new view must not become the new wardrobe."""
+        d=SequenceDetector()
+        for i in range(6): d.sample(frame(BEFORE,i*.25))
+        locked=d.baseline
+        dark=io.BytesIO()
+        Image.new("RGB",(320,240),"black").save(dark,"JPEG")
+        for i,raw in enumerate([dark.getvalue()]+[AFTER]*13):
+            self.assertIsNone(d.sample(frame(raw,1.5+i*.25)))
+            self.assertIs(d.baseline,locked)
+        self.assertTrue(d.realign)
+        self.assertIsNone(d.sample(frame(BEFORE,5.25)))
+        self.assertFalse(d.realign)
+        self.assertIs(d.baseline,locked)
 
     def test_small_persistent_deviation_and_transient_browsing(self):
         # A small folded item may occupy less than the previous 5% trigger area.
@@ -267,6 +303,7 @@ class TrackingTests(unittest.TestCase):
 
     def test_one_detected_change_has_specific_review_reason(self):
         """Separate missing identity, missing evidence and below-threshold identity."""
+        self.w.track_threshold=.90
         decision=self.model.compare_wardrobe.return_value
         for changes,reason in (({"garment_id":None},"one garment"),({"evidence":"none"},"leaving storage"),
                                ({"identity_confidence":.85},"90%"),({"change_confidence":.85},"90%"),({"action":"review"},"could not verify")):
@@ -333,6 +370,48 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(sum("alternate_ref" in g for g in packet),3)
         self.assertEqual(result["candidates"],[g["id"] for g in packet])
         self.assertEqual(self.w.state()["tracking_reviews"][0]["candidates"],result["candidates"])
+
+    def test_confidence_is_session_scoped_and_cannot_replace_evidence(self):
+        """An explicit score applies only to a supported known garment in this session."""
+        self.w.track_threshold=.95
+        decision=self.model.compare_wardrobe.return_value
+        self.model.compare_wardrobe.return_value=decision.model_copy(update={"identity_confidence":.86,"change_confidence":.89})
+        def run(frames,cutoff):
+            return self.w.track_change(str(uuid4()),"auto",now(),frames,confidence=cutoff)
+        self.assertEqual(run([BEFORE,AFTER],.80)["status"],"review")
+        self.assertEqual(run([BEFORE,DURING,AFTER],.90)["status"],"review")
+        self.assertEqual(run([BEFORE,DURING,AFTER],.85)["status"],"removed")
+        self.assertEqual(self.w.track_threshold,.95)
+
+    def test_retake_is_explicit_local_and_makes_no_model_request(self):
+        """A retake starts one new baseline, preserving the session and catalog."""
+        self.model.model=MODEL
+        app=create_app(self.tmp.name,model=self.model)
+        tracker=app.state.live_tracker
+        camera=app.state.live_camera
+        camera.active={"stop":False}
+        camera.area_id="auto"
+        camera.preview_frame=lambda:frame(BEFORE,time.monotonic())
+        route="/api/live-camera/tracking"
+        with TestClient(app,base_url="http://127.0.0.1:8000",client=("127.0.0.1",1234)) as client:
+            self.assertEqual(client.post(route+"/baseline").status_code,400)
+            self.assertEqual(client.post(route+"/start",json={"confidence":.2}).status_code,400)
+            started=client.post(route+"/start",json={"confidence":.85}).json()
+            self.assertEqual(started["confidence"],.85)
+            for _ in range(40):
+                if client.get(route).json()["motion"]["baseline_ready"]: break
+                time.sleep(.06)
+            self.assertTrue(tracker.status()["motion"]["baseline_ready"])
+            old=tracker.detector
+            self.assertEqual(client.post(route+"/baseline",headers={"Origin":"https://untrusted.invalid"}).status_code,403)
+            fresh=client.post(route+"/baseline").json()
+            self.assertTrue(fresh["enabled"])
+            self.assertEqual(fresh["confidence"],.85)
+            self.assertFalse(fresh["motion"]["baseline_ready"])
+            self.assertIsNot(tracker.detector,old)
+            client.post(route+"/stop")
+        self.model.compare_wardrobe.assert_not_called()
+        self.assertEqual(self.w.state()["garments"][0]["availability"],"available")
 
     def test_repeated_action_does_not_offer_the_reverse_change(self):
         """A repeated removal can never create a suggested return."""
@@ -468,9 +547,10 @@ class TrackerLoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(tracker.start("gpt-6.3-astra")["model"],"gpt-6.3-astra")
                 try:
                     for _ in range(250):
-                        if tracker.detector.baseline and tracker.detector.baseline[0] is samples[-1]: break
+                        if tracker.detector.scene and tracker.detector.scene[0] is samples[-1]: break
                         await asyncio.sleep(.01)
-                    self.assertIs(tracker.detector.baseline[0],samples[-1])
+                    self.assertIs(tracker.detector.scene[0],samples[-1])
+                    self.assertIs(tracker.detector.baseline[0],samples[3])
                     self.assertEqual(w.track_change.call_count,1)
                     if stop_early: tracker.stop()
                     release.set()

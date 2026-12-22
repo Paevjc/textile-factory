@@ -18,7 +18,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  const nodes={"#panel":panel,"#mode":mode,"#message":msg,"#add":new Element("button")},requests=[];
  const state={areas:[],garments:[],reviews:[],suggestions:[],favorites:[],plans:[],history:[]};
  let live={connected:false,streaming:false,frame_ready:false,error:null},tracking={enabled:false,processing:false,message:"Tracking stopped",frame_count:0,event_id:null,result:null};
- let consent=false,question="",revoked=[],timers=new Map(),configuredModel="gpt-6.1-terra",finishRecommendation;
+ let consent=false,question="",revoked=[],timers=new Map(),configuredModel="gpt-6.1-terra",configuredConfidence=.975,finishRecommendation;
  const context=vm.createContext({
   window:{confirm:text=>{question=text;return consent}},location:{port:"8001"},
   document:{querySelector:s=>nodes[s],querySelectorAll:()=>nav,createElement:tag=>new Element(tag)},
@@ -28,7 +28,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   console,setInterval:(fn,ms)=>{timers.set(ms,fn);return ms},clearInterval:ms=>timers.delete(ms),
   fetch:async(url,opts={})=>{
    requests.push({url,body:opts.body,method:opts.method});let value=structuredClone(state);
-   if(url==="/health")value={mode:configuredModel?"cloud":"offline",model:configuredModel,track_limit:12};
+   if(url==="/health")value={mode:configuredModel?"cloud":"offline",model:configuredModel,track_limit:12,track_confidence:configuredConfidence};
    if(url==="/api/garments/preview")return {ok:true,blob:async()=>({})};
    if(url==="/api/recommend")return {ok:true,json:()=>new Promise(resolve=>{finishRecommendation=resolve})};
    if(url==="/api/garments/import-references"){
@@ -43,7 +43,11 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
    if(url==="/api/live-camera/disconnect"){live.connected=false;value={...live}}
    if(url==="/api/live-camera/tracking")value={...tracking};
    if(url==="/api/live-camera/tracking/start"){
-    tracking={enabled:true,model:JSON.parse(opts.body).model,message:"Monitoring",event_id:null,frame_count:0,result:null};
+    tracking={enabled:true,...JSON.parse(opts.body),message:"Monitoring",event_id:null,frame_count:0,result:null};
+    value={...tracking}
+   }
+   if(url==="/api/live-camera/tracking/baseline"){
+    Object.assign(tracking,{motion:{baseline_ready:false},event_id:null,result:null,frame_count:0});
     value={...tracking}
    }
    if(url==="/api/live-camera/tracking/stop"){tracking.enabled=false;value={...tracking}}
@@ -79,23 +83,40 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  await timers.get(1000)();
  // Keep a configured override while offering both requested model choices.
  const arm=byText(panel,"Start tracking"),model=byLabel(panel,"Tracking model");
+ const confidence=byLabel(panel,"Auto-update confidence"),retake=byText(panel,"Retake baseline");
  assert(!arm.disabled);assert.equal(model.value,"gpt-6.1-terra");
  assert.deepEqual(model.children.map(n=>n.value),["gpt-6.1-terra","gpt-6.2-sol","gpt-6.3-astra"]);
- await arm.onclick();assert(question.includes("gpt-6.1-terra"));
+ // A custom server cutoff is never silently rounded down to a preset.
+ assert.equal(confidence.value,"0.975");assert(retake.disabled);
+ assert.deepEqual(confidence.children.map(n=>n.textContent),["80%","85%","90%","95%","97.5%"]);
+ await arm.onclick();assert(question.includes("gpt-6.1-terra")&&question.includes("97.5%"));
  assert(!requests.some(r=>r.url==="/api/live-camera/tracking/start"));
  model.value="gpt-6.2-sol";model.onchange();
  consent=true;await arm.onclick();assert(tracking.enabled);assert(image.src);
  assert(question.includes("gpt-6.2-sol")&&question.includes("removals")&&question.includes("returns"));
- assert.equal(tracking.model,"gpt-6.2-sol");assert(model.disabled);
- await byText(panel,"Stop tracking").onclick();assert(!model.disabled);
- model.value="gpt-6.3-astra";model.onchange();await arm.onclick();
+ assert(question.includes("changed-region close-ups")&&question.includes("alternate views"));
+ assert(question.includes("both the garment match and change evidence")&&question.includes("97.5%"));
+ assert.equal(tracking.model,"gpt-6.2-sol");assert.equal(tracking.confidence,.975);
+ assert(model.disabled&&confidence.disabled&&retake.disabled);assert(byText(panel,"Acquiring baseline"));
+ await byText(panel,"Stop tracking").onclick();assert(!model.disabled&&!confidence.disabled);
+ model.value="gpt-6.3-astra";model.onchange();confidence.value="0.9";await arm.onclick();
  assert(question.includes("gpt-6.3-astra"));assert.equal(tracking.model,"gpt-6.3-astra");assert(model.disabled);
+ assert(question.includes("90%"));assert.equal(tracking.confidence,.9);
  assert.equal(mode.textContent,"Cloud · gpt-6.3-astra");
+ // Retaking is a local operation that needs a fresh, locked view and idle tracker.
+ tracking.motion={baseline_ready:true};tracking.confidence=.95;
+ await timers.get(1000)();assert.equal(confidence.value,"0.95");assert(!retake.disabled);assert(byText(panel,"Baseline locked"));
+ live.frame_ready=false;await timers.get(1000)();assert(retake.disabled);
+ live.frame_ready=true;await timers.get(1000)();await retake.onclick();
+ assert(retake.disabled);assert(byText(panel,"Acquiring baseline"));
+ assert.deepEqual(requests.filter(r=>r.url==="/api/live-camera/tracking/baseline"),[{url:"/api/live-camera/tracking/baseline",method:"POST",body:"{}"}]);
+ assert.equal(requests.filter(r=>r.url==="/api/live-camera/tracking/start").length,2);
  tracking.motion={baseline_ready:true,raw_change_percent:13.2,change_percent:1.1,shift_x:2,shift_y:1,stable_seconds:1.3,movement_seconds:0};
- await timers.get(1000)();assert(byText(panel,"Baseline: Ready · Image change: 13.2% raw / 1.1% after shake correction · Stable: 1.3 s · Motion: 0 s"));
+ await timers.get(1000)();assert(byText(panel,"Baseline locked · Image change: 13.2% raw / 1.1% after shake correction · Stable: 1.3 s · Motion: 0 s"));
  assert(!requests.some(r=>r.url==="/api/live-camera/snapshot"));
  Object.assign(tracking,{event_id:"test-event",frame_count:3,processing:true,result:null});
- await timers.get(1000)();assert(byText(panel,"Baseline")&&byText(panel,"Movement")&&byText(panel,"Settled change"));
+ await timers.get(1000)();assert(byText(panel,"Before")&&byText(panel,"Movement")&&byText(panel,"Settled change"));
+ assert(retake.disabled&&confidence.disabled);assert(byText(panel,"Baseline locked"));
  assert(find(panel,n=>n.src==="/api/live-camera/tracking/frame/test-event/1"));
  state.garments[0].availability="out";
  tracking.processing=false;tracking.result={status:"removed",reason:"Plaid shirt marked unavailable.",garment_id:"shirt1",confidence:.98};
@@ -104,8 +125,12 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  // A two-picture return must show a settled image in the second position.
  state.garments[0].availability="available";
  Object.assign(tracking,{event_id:"return-event",frame_count:2,result:{status:"returned",reason:"Shirt returned.",garment_id:"shirt1"}});
- await timers.get(1000)();assert(byText(panel,"Baseline"));assert(!byText(panel,"Movement"));assert(byText(panel,"Available"));
+ await timers.get(1000)();assert(byText(panel,"Before"));assert(!byText(panel,"Movement"));assert(byText(panel,"Available"));
  assert.equal(find(panel,n=>n.alt==="Settled change event frame").src,"/api/live-camera/tracking/frame/return-event/1");
+ // A replacement baseline clears the old comparison and result immediately.
+ await retake.onclick();assert(!byText(panel,"Before"));assert(!byText(panel,"Shirt returned."));
+ assert(!find(panel,n=>n.alt==="Settled change event frame"));assert(byText(panel,"Acquiring baseline"));
+ tracking.motion={baseline_ready:true};
  // An ambiguous event with no suggested identity must still surface in Wardrobe.
  const review={event_id:"pending",captured_at:new Date().toISOString(),reason:"Similar shirts",action:null,garment_id:null,candidates:["shirt1"]};
  state.tracking_reviews=[review];
@@ -133,12 +158,14 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  ]);
  // A configured Sol server should show just two choices, and returning to Scan
  // should remember this page's selection. Offline mode never arms a request.
- configuredModel="gpt-6.2-sol";
+ configuredModel="gpt-6.2-sol";configuredConfidence=.85;
  await byText(panel,"Mark unavailable").onclick();
  assert(byText(panel,"Unavailable"));await byText(panel,"Mark available").onclick();assert(byText(panel,"Available"));
  await outfitTab.onclick();assert(byText(panel,"shirt"));
  await scanTab.onclick();await flush();
  const nextModel=byLabel(panel,"Tracking model");
+ const nextConfidence=byLabel(panel,"Auto-update confidence");
+ assert.equal(nextConfidence.value,"0.85");assert.equal(nextConfidence.children.length,4);
  assert.deepEqual(nextModel.children.map(n=>n.value),["gpt-6.2-sol","gpt-6.3-astra"]);
  assert.equal(nextModel.value,"gpt-6.3-astra");
  assert(!byText(panel,"Review in Wardrobe"));
@@ -154,7 +181,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  // Leaving before a second analysis completes must not strand a stale item
  // in the builder or wipe edits when the inventory update arrives.
  state.garments[0].availability="available";
- Object.assign(tracking,{event_id:"late",processing:true,result:null});await timers.get(1000)();assert(nextModel.disabled);
+ Object.assign(tracking,{event_id:"late",processing:true,enabled:false,result:null});await timers.get(1000)();assert(nextModel.disabled&&nextConfidence.disabled);
  await outfitTab.onclick();assert(!tracking.enabled);assert(byText(panel,"shirt"));
  const draft=find(panel,n=>n["aria-label"]==="Favorite name"),occasion=byLabel(panel,"Occasion");
  draft.value="Weekend";occasion.value="Lunch";
@@ -170,5 +197,5 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  await catalogTab.onclick();configuredModel=null;
  await byText(panel,"Mark unavailable").onclick();await scanTab.onclick();await flush();
  assert.equal(mode.textContent,"Local mode");assert(!byLabel(panel,"Tracking model"));assert(byText(panel,"Start tracking").disabled);
- console.log("PASS: three tabs, enrollment, model selection, tracking consent, baseline pairs and triplets, removals, returns, confirmations, corrections and preview cleanup");
+ console.log("PASS: three tabs, enrollment, model and confidence selection, tracking consent, baseline lock and retake, pairs and triplets, removals, returns, confirmations, corrections and preview cleanup");
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -27,10 +27,14 @@ INNER = (SHIFT_RADIUS,SHIFT_RADIUS,WIDTH-SHIFT_RADIUS,HEIGHT-SHIFT_RADIUS)
 
 
 def thumbnail(raw):
+    """Smooth fine edges on analysis thumbnails only, keeping the original photos."""
     with Image.open(io.BytesIO(raw)) as image:
         if image.width * image.height > 16_000_000:
             raise ValueError("invalid image dimensions")
-        return image.convert("L").resize((WIDTH,HEIGHT))
+        # A half-pixel shift of stripes and seams can otherwise look like an
+        # entire shirt moving even after the integer translation search.
+        small=image.convert("L").resize((WIDTH,HEIGHT))
+        return small.filter(ImageFilter.GaussianBlur(1.2))
 
 
 def _comparison(reference, candidate):
@@ -141,13 +145,15 @@ def focus_views(before, after):
 
 
 class SequenceDetector:
-    """Freeze the before view and ignore modest hand shake before and during events."""
+    """Lock the camera framing once and compare successive settled wardrobe states."""
     def __init__(self):
         self.reset()
 
     def reset(self):
-        """Discard motion evidence when arming or losing a comparable view."""
+        """Only arming or an explicit retake starts baseline acquisition."""
         self.baseline=None
+        self.scene=None
+        self.realign=False
         self.anchor=None
         self.samples=deque(maxlen=24)
         self.previous=None
@@ -157,6 +163,16 @@ class SequenceDetector:
         self.phase="Waiting for a steady baseline"
         self.metrics={"baseline_ready":False,"change_percent":None,"raw_change_percent":None,
                       "shift_x":0,"shift_y":0,"stable_seconds":0.0,"movement_seconds":0.0}
+
+    def _pause(self, reason):
+        """Do not learn a hand, a covered lens or an unrelated scene as the wardrobe."""
+        self.realign=self.baseline is not None
+        self.anchor=None
+        self.started=None
+        self.samples.clear()
+        self.metrics=dict(self.metrics,stable_seconds=0.0,movement_seconds=0.0)
+        self.phase=reason+(" — return to the locked view or retake the baseline"
+                           if self.realign else " — waiting for a clear view")
 
     def _report(self, pair, t):
         self.metrics={"baseline_ready":self.baseline is not None,
@@ -179,7 +195,7 @@ class SequenceDetector:
         self.previous=t
         pixels=thumbnail(frame.image)
         if not usable(pixels):
-            self.reset(); self.phase="View obscured — waiting for a clear baseline"
+            self._pause("View obscured")
             return None
         if self.anchor is None:
             self.anchor=(frame,pixels); self.stable_at=t
@@ -189,27 +205,27 @@ class SequenceDetector:
             self.anchor=(frame,pixels); self.stable_at=t
         if self.baseline is None:
             if t-self.stable_at>=BASELINE_SECONDS:
-                self.baseline=(frame,pixels); self.phase="Monitoring · baseline ready"
+                self.baseline=self.scene=(frame,pixels)
+                self.phase="Monitoring · baseline ready"
                 self.anchor=(frame,pixels); self.stable_at=t
             self._report(steady,t)
             return None
 
-        from_before=compare(self.baseline[1],pixels)
+        from_before=compare(self.scene[1],pixels)
         self._report(from_before,t)
         delta=from_before.changed
         if delta<MIN_CHANGE:
             # Browsing that ends where it began must not supply the movement
             # photo for a later, unrelated change.
             self.started=None
+            self.realign=False
             self.samples.clear()
             self.phase="Monitoring · baseline ready"
-            if max(abs(from_before.dx),abs(from_before.dy))>=3:
-                self.baseline=(frame,pixels)
-                self.anchor=(frame,pixels); self.stable_at=t
             return None
+        if self.realign: return None
         if self.started is None:
             if from_before.uncertain_shift:
-                self.reset(); self.phase="Camera shifted — acquiring a new baseline"
+                self._pause("Camera shifted")
                 return None
             self.started=t
             self.change_at=frame.captured_at
@@ -218,7 +234,7 @@ class SequenceDetector:
             self.stable_at=t
             self.phase="Movement detected"
         if t-self.started>MAX_MOTION_SECONDS:
-            self.reset(); self.phase="Prolonged movement — acquiring a new baseline"
+            self._pause("Prolonged movement")
             return None
         # A hand or garment can temporarily fill much of the view. Preserve the
         # before frame instead of discarding it, but do not use incomparable
@@ -229,13 +245,14 @@ class SequenceDetector:
         if t-self.stable_at<SETTLE_SECONDS:
             self.phase="Movement detected · waiting for settled view"
             return None
-        if delta>MAX_CHANGE or from_before.uncertain_shift:
-            self.reset(); self.phase="Camera view changed — acquiring a new baseline"
+        # The framing reference never walks along with a handheld camera. The
+        # last distinct scene is separate so a return still has a valid Before.
+        framing=from_before if self.scene is self.baseline else compare(self.baseline[1],pixels)
+        if delta>MAX_CHANGE or from_before.uncertain_shift or framing.uncertain_shift:
+            self._pause("Camera view changed")
             return None
-        before=self.baseline
-        # Roll forward once, even if inference is slow. The next event is compared
-        # with this settled view instead of starting blind after each request.
-        self.baseline=self.anchor=(frame,pixels)
+        before=self.scene
+        self.scene=self.anchor=(frame,pixels)
         self.started=None
         self.stable_at=t
         self.phase="Monitoring · baseline ready"
@@ -266,14 +283,15 @@ class LiveTracker:
         self.frames=()
         self.event_id=None
         self.model=None
+        self.confidence=None
 
     def status(self):
         return {"enabled":self.enabled,"processing":self.processing,"message":self.message,
                 "event_id":self.event_id,"result":self.result,"frame_count":len(self.frames),
-                "motion":self.detector.metrics,"model":self.model}
+                "motion":self.detector.metrics,"model":self.model,"confidence":self.confidence}
 
-    def start(self, model=None):
-        """Pin the selected model for the whole session, including queued work."""
+    def start(self, model=None, confidence=None):
+        """Pin model and match threshold for the session, including queued work."""
         if self.task and not self.task.done():
             raise ValueError("Tracking is already running or finishing an event.")
         if not self.wardrobe.model:
@@ -281,8 +299,12 @@ class LiveTracker:
         configured=getattr(self.wardrobe.model,"model",MODEL)
         if model is not None and model not in (*TRACKING_MODELS,configured):
             raise ValueError("Choose Sol, Astra or the configured model.")
+        default=self.wardrobe.track_threshold
+        if confidence is not None and confidence not in (.80,.85,.90,.95,default):
+            raise ValueError("Choose a listed confidence setting or the configured default.")
         self.camera.preview_frame()
         self.model=model or configured
+        self.confidence=default if confidence is None else confidence
         self.enabled=True
         self.result=None
         self.frames=()
@@ -290,6 +312,19 @@ class LiveTracker:
         self.detector.reset()
         self.message=self.detector.phase
         self.task=asyncio.create_task(self.run())
+        return self.status()
+
+    def retake(self):
+        """Request a fresh local baseline without submitting images or editing inventory."""
+        if not self.enabled or self.processing or self.detector.baseline is None:
+            raise ValueError("Wait for an active, idle tracker with a locked baseline.")
+        self.camera.preview_frame()
+        # An in-flight sample keeps its original detector. Its result will be discarded.
+        self.detector=SequenceDetector()
+        self.frames=()
+        self.event_id=None
+        self.result=None
+        self.message=self.detector.phase
         return self.status()
 
     def stop(self):
@@ -307,7 +342,8 @@ class LiveTracker:
         self.message="Comparing baseline and settled change"
         try:
             self.result=await run_in_threadpool(self.wardrobe.track_change,self.event_id,area,
-                sequence[-1].captured_at,self.frames,changed_at=changed_at,model=self.model)
+                sequence[-1].captured_at,self.frames,changed_at=changed_at,model=self.model,
+                confidence=self.confidence)
             self.message=self.result["reason"]
             if self.result["status"] in {"limit","unconfigured","failed"}:
                 self.enabled=False
@@ -335,17 +371,20 @@ class LiveTracker:
                     self.enabled=False; self.message="Fresh preview unavailable — tracking stopped"; break
                 if frame.received==previous: continue
                 previous=frame.received
+                detector=self.detector
                 try:
-                    sequence=await run_in_threadpool(self.detector.sample,frame)
+                    sequence=await run_in_threadpool(detector.sample,frame)
                 except (OSError,ValueError,Image.DecompressionBombError):
                     self.enabled=False; self.message="Invalid preview frame — tracking stopped"; break
                 if not self.enabled or session is not self.camera.active: break
+                if detector is not self.detector: continue
                 if not self.processing: self.message=self.detector.phase
                 if not sequence: continue
                 if analysis:
                     await analysis
                     if not self.enabled or session is not self.camera.active: break
-                analysis=asyncio.create_task(self._analyze(area,sequence,self.detector.change_at))
+                if detector is self.detector:
+                    analysis=asyncio.create_task(self._analyze(area,sequence,detector.change_at))
         finally:
             self.enabled=False
             if analysis: await analysis

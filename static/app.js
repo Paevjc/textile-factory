@@ -115,6 +115,12 @@ function cameraPanel(){
  for(const id of models)model.append(new Option(id,id));
  model.value=models.includes(cameraModel)?cameraModel:models[0];
  model.onchange=()=>{cameraModel=model.value};
+ // Keep the server cutoff exactly, even when it falls between the presets.
+ const confidence=E("select"),configured=health.track_confidence??.85;
+ const levels=new Set([.8,.85,.9,.95,configured]);
+ const percent=value=>value.toLocaleString("en-US",{style:"percent",maximumFractionDigits:6});
+ for(const value of [...levels].sort((a,b)=>a-b))confidence.append(new Option(percent(value),String(value)));
+ confidence.value=String(configured);
  function showPending(){
    pending.hidden=!state.tracking_reviews?.length;
    pending.textContent=pending.hidden?"":"Check pending changes in Wardrobe or confirm the latest match here. Opening Wardrobe stops tracking."
@@ -138,19 +144,28 @@ function cameraPanel(){
  const start=localButton("Start preview",async()=>startImage());
  const stop=localButton("Stop preview",async()=>{stopImage();info=await api("/api/live-camera/stop",{})});
  const disconnect=localButton("Disconnect",async()=>{stopImage();info=await api("/api/live-camera/disconnect",{});cameraAddress="";address.value=""});
+ // A fresh baseline retires the previous comparison but keeps pending reviews.
+ function clearEvent(){
+   eventId=null;lastResult=null;frames.replaceChildren();eventResult.replaceChildren()
+ }
  const arm=localButton("Start tracking",async()=>{
-   const selected=model.value;
-   if(!window.confirm("Start tracking with "+selected+"? Each settled change sends the baseline, the changed view, optional movement photo and changed-region close-ups, and known garment references including up to three alternate views. Confident removals mark items unavailable. Confident returns mark them available. Uncertain matches wait for your confirmation."))return;
-   trackInfo=await api("/api/live-camera/tracking/start",{model:selected});eventId=null;lastResult=null;frames.replaceChildren();eventResult.replaceChildren()
+   const selected=model.value,cutoff=Number(confidence.value);
+   if(!window.confirm("Start tracking with "+selected+"? Each settled change sends before and after photos, optional movement and changed-region close-ups, and garment references including up to three alternate views. Visible removals and returns update availability only when both the garment match and change evidence score at least "+percent(cutoff)+". Uncertain matches wait for confirmation."))return;
+   trackInfo=await api("/api/live-camera/tracking/start",{model:selected,confidence:cutoff});clearEvent()
  },"primary");
  const disarm=localButton("Stop tracking",async()=>{trackInfo=await api("/api/live-camera/tracking/stop",{})});
+ const retake=localButton("Retake baseline",async()=>{
+   trackInfo=await api("/api/live-camera/tracking/baseline",{});clearEvent()
+ });
  function syncButtons(){
    const connected=Boolean(info?.connected),streaming=Boolean(info?.streaming),armed=Boolean(trackInfo?.enabled),processing=Boolean(trackInfo?.processing);
    connect.disabled=busy||previewing||streaming||processing;start.disabled=busy||!connected||previewing||streaming||processing;
    stop.disabled=busy||(!previewing&&!streaming);disconnect.disabled=busy||!connected;
    arm.disabled=busy||health.mode!=="cloud"||!info?.frame_ready||armed||processing;
-   model.disabled=busy||armed||processing;
+   retake.disabled=busy||!armed||processing||!info?.frame_ready||!trackInfo?.motion?.baseline_ready;
+   model.disabled=confidence.disabled=busy||armed||processing;
    if((armed||processing)&&trackInfo.model)model.value=trackInfo.model;
+   if((armed||processing)&&trackInfo.confidence!=null)confidence.value=String(trackInfo.confidence);
    showMode(armed||processing?trackInfo.model:health.model);
    disarm.disabled=busy||(!armed&&!processing);address.disabled=busy||previewing||streaming;
  }
@@ -158,19 +173,23 @@ function cameraPanel(){
    if(!mounted||polling)return;
    polling=true;
    try{
+     // A delayed poll must not restore stale frames after a manual retake.
+     const previous=trackInfo;
      const [next,track]=await Promise.all([api("/api/live-camera/status"),api("/api/live-camera/tracking")]);
-     if(!mounted)return;info=next;trackInfo=track;
+     if(!mounted||previous!==trackInfo)return;info=next;trackInfo=track;
      status.textContent=info.error||(!info.connected?"Disconnected":info.streaming?(info.frame_ready?"Live · last frame "+new Date(info.last_frame_at).toLocaleTimeString():"Waiting for a fresh frame…"):"Camera connected · preview stopped");
      status.className=info.error?"warn":info.frame_ready?"ok":"muted";
      tracking.textContent=track.message;tracking.className=track.enabled?"ok":"muted";
      const motion=track.motion;
-     metrics.textContent=track.enabled&&motion&&motion.change_percent!=null&&!track.processing?
-       "Baseline: "+(motion.baseline_ready?"Ready":"Acquiring")+" · Image change: "+motion.raw_change_percent+"% raw / "+motion.change_percent+"% after shake correction · Stable: "+motion.stable_seconds+" s · Motion: "+motion.movement_seconds+" s":"";
+     metrics.textContent=track.enabled?(motion?.baseline_ready?"Baseline locked":"Acquiring baseline"):"";
+     if(track.enabled&&motion?.change_percent!=null&&!track.processing)
+       metrics.textContent+=" · Image change: "+motion.raw_change_percent+"% raw / "+motion.change_percent+"% after shake correction · Stable: "+motion.stable_seconds+" s · Motion: "+motion.movement_seconds+" s";
 
+     if(!track.event_id&&eventId)clearEvent();
      if(track.event_id&&track.event_id!==eventId){
        eventId=track.event_id;lastResult=null;eventResult.replaceChildren();frames.replaceChildren();
-       // The last image is always the settled view, including fast two-frame events.
-       const titles=track.frame_count===3?["Baseline","Movement","Settled change"]:["Baseline","Settled change"];
+       // The last event's before photo can differ from the locked session baseline.
+       const titles=track.frame_count===3?["Before","Movement","Settled change"]:["Before","Settled change"];
        titles.forEach((title,i)=>{
          const card=E("article"),im=E("img");im.alt=title+" event frame";
          im.src="/api/live-camera/tracking/frame/"+eventId+"/"+i;card.append(E("h3",title),im);frames.append(card)
@@ -180,7 +199,7 @@ function cameraPanel(){
        const result=track.result,changed=["removed","returned"].includes(result.status);
        // An earlier queued event may have finished between polls. Refresh even
        // when this comparison had no match so pending reviews remain visible.
-       const nextState=await api("/api/state");if(!mounted)return;setState(nextState);showPending();
+       const nextState=await api("/api/state");if(!mounted||track!==trackInfo)return;setState(nextState);showPending();
        lastResult=result.status;
        eventResult.replaceChildren(E("p",result.reason,changed?"ok":"muted"));
        trackingDetails(result,eventResult);
@@ -200,10 +219,10 @@ function cameraPanel(){
  }
  controls.append(label("Camera IPv4",address),connect);actions.append(start,stop,disconnect);
  const trackingControls=E("div","","row");
- if(health.mode==="cloud")trackingControls.append(label("Tracking model",model));
- trackingControls.append(arm,disarm);
+ if(health.mode==="cloud")trackingControls.append(label("Tracking model",model),label("Auto-update confidence",confidence));
+ trackingControls.append(arm,disarm,retake);
  section.append(controls,status,viewport,actions,E("h2","Automatic wardrobe tracking"),
-   E("p",health.mode==="cloud"?"Compare the baseline with each settled change. Up to "+health.track_limit+" checks per hour. Stop tracking to switch models.":"Preview works offline. Enable cloud mode to identify removals and returns.","muted"),
+   E("p",health.mode==="cloud"?"Hold still to lock one baseline for this session. Retake it if you move the camera. For visible changes to known garments, both match and change scores must meet the cutoff. Camera stabilization is separate. Up to "+health.track_limit+" checks per hour.":"Preview works offline. Enable cloud mode to identify removals and returns.","muted"),
    trackingControls,tracking,metrics,frames,eventResult,pending);
  panel.append(section);syncButtons();poll();
  const timer=setInterval(poll,1000);

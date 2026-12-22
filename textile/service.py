@@ -46,7 +46,7 @@ class Wardrobe:
         self.model=model
         self.threshold=threshold
         self.lock=threading.RLock()
-        self.track_threshold=float(os.getenv("TEXTILE_TRACK_CONFIDENCE","0.90"))
+        self.track_threshold=float(os.getenv("TEXTILE_TRACK_CONFIDENCE","0.85"))
         self.track_limit=int(os.getenv("TEXTILE_TRACK_MAX_EVENTS_PER_HOUR","12"))
         if not 0<self.track_threshold<=1 or not 1<=self.track_limit<=120:
             raise ValueError("invalid live tracking confidence or hourly event limit")
@@ -242,7 +242,7 @@ class Wardrobe:
             c.execute("UPDATE live_removals SET result=? WHERE id=?",(dump(result),event_id))
             return result
 
-    def _apply_tracking(self,c,event_id,area,at,cutoff,garments,decision,has_motion):
+    def _apply_tracking(self,c,event_id,area,at,cutoff,garments,decision,has_motion,threshold):
         """Check identity, chronology and frame-specific evidence before updating SQLite."""
         def unchanged(reason):
             """Explain the failed check without echoing model-provided identifiers."""
@@ -273,10 +273,10 @@ class Wardrobe:
             reason="No photo clearly showed the garment leaving storage. Confirm the removal in Wardrobe."
         elif decision.action=="return" and decision.evidence!="stored_in_final":
             reason="The final photo did not clearly show the garment back in storage. Confirm in Wardrobe."
-        elif decision.identity_confidence<self.track_threshold:
-            reason=f"Garment identity scored below the {self.track_threshold:.0%} automatic update threshold. Confirm in Wardrobe."
-        elif decision.change_confidence<self.track_threshold:
-            reason=f"Removal or return evidence scored below the {self.track_threshold:.0%} automatic update threshold. Confirm in Wardrobe."
+        elif decision.identity_confidence<threshold:
+            reason=f"Garment identity scored below the {threshold*100:g}% automatic update threshold. Confirm the match."
+        elif decision.change_confidence<threshold:
+            reason=f"Removal or return evidence scored below the {threshold*100:g}% automatic update threshold. Confirm the change."
         else:
             return self._record_change(c,event_id,area,at,garment,decision.action,
                                        "Live tracking: "+decision.reason[:240])
@@ -285,9 +285,11 @@ class Wardrobe:
                 "garment_id":gid,"action":decision.action if decision.action in {"remove","return"} else None,
                 "area_id":area,"changed_at":cutoff,"candidates":list(eligible)}
 
-    def track_change(self, capture_id, area_id, captured_at, raw_frames, *, changed_at=None, model=None):
+    def track_change(self, capture_id, area_id, captured_at, raw_frames, *, changed_at=None, model=None, confidence=None):
         """Reserve once, compare outside the write lock, then commit the result and event together."""
         from .tracking import valid_sequence
+        threshold=self.track_threshold if confidence is None else confidence
+        if not 0<threshold<=1: raise ValueError("Invalid tracking confidence")
         at=timestamp(captured_at)
         cutoff=timestamp(changed_at) if changed_at else at
         if cutoff>at or datetime.fromisoformat(at)>datetime.now(timezone.utc)+timedelta(minutes=5):
@@ -334,7 +336,7 @@ class Wardrobe:
             if decision is None:
                 result=outcome("failed","Cloud analysis failed. Tracking stopped. Inventory unchanged.")
             else:
-                result=self._apply_tracking(c,capture_id,area_id,at,cutoff,garments,decision,len(photos)==3)
+                result=self._apply_tracking(c,capture_id,area_id,at,cutoff,garments,decision,len(photos)==3,threshold)
                 result.update(confidence=decision.confidence,
                               identity_confidence=decision.identity_confidence if decision.garment_id is not None else 0.0,
                               change_confidence=decision.change_confidence,

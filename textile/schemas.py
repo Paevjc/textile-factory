@@ -71,8 +71,9 @@ class TrackingDecision(Strict):
         return min(self.identity_confidence,self.change_confidence) if self.garment_id is not None else 0.0
 
 class TrackingStart(Strict):
-    """Optional session override for the live comparison only."""
+    """Optional session overrides for the live comparison only."""
     model: str | None = None
+    confidence: float | None = Field(default=None,gt=0,le=1,strict=True)
 
 class TrackingResolution(Strict):
     """Confirm or dismiss a pending live observation from the local console."""
