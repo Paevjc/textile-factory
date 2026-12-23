@@ -2,6 +2,9 @@
 
 A single-user wardrobe tracker and outfit customizer. It tracks hanging/folded garments, reviews uncertain visual matches, and separates inventory events from confirmed outfits and future plans.
 
+# Demo
+https://github.com/user-attachments/assets/54e80edc-6218-43db-a6bb-dbe3462d993a
+
 ## Quick start
 
 Python 3.12; install pinned dependencies in a virtual environment.
